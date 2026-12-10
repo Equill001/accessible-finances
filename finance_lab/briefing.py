@@ -136,7 +136,7 @@ def notify(message, title="Accessible Finances"):
     subprocess.run(["/usr/bin/osascript", *script, message[:240], title], capture_output=True, timeout=10)
 
 
-def after_run(state, status, previous, lab, recorder_info, *, notifier=notify, now=None):
+def after_run(state, status, previous, lab, recorder_info, *, notifier=notify, now=None, reminder=None):
     """Decide which notifications this recorder pass deserves. Returns the messages sent."""
     config = settings(state)
     if not config["notifications"]:
@@ -172,6 +172,14 @@ def after_run(state, status, previous, lab, recorder_info, *, notifier=notify, n
         lines = text.splitlines()
         sent.append(" ".join(lines[1:3]) if len(lines) > 2 else text)
         status["last_briefing"] = today
+    if reminder:
+        fresh = [key for key in reminder["keys"] if key not in previous.get("reminders_sent", [])]
+        status["reminders_sent"] = (list(previous.get("reminders_sent", [])) + fresh)[-24:]
+        if fresh:
+            from finance_lab.household import REMINDER_NOTICE
+            sent.append(REMINDER_NOTICE)
+    elif previous.get("reminders_sent"):
+        status["reminders_sent"] = previous["reminders_sent"]
     for message in sent:
         try:
             notifier(message)

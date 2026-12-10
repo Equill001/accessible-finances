@@ -250,7 +250,8 @@ def parse_args():
     plan.add_argument("--ai", choices=["auto", "off"], default=os.environ.get("ACCESSIBLE_FINANCES_PLANNER_AI", "auto"),
                       help="auto: use a local Ollama model on this Mac if one is running")
     home = subs.add_parser("household", help="bank statement import, monthly summary, budgets and benefits check")
-    home.add_argument("action", choices=["summary", "import", "benefits", "profile", "rule", "budget"])
+    home.add_argument("action", choices=["summary", "import", "benefits", "reminder", "profile", "rule", "budget"])
+    home.add_argument("--date", help=argparse.SUPPRESS)  # YYYY-MM-DD, for checking reminders on another day
     home.add_argument("--file", type=Path, help="CSV statement exported from your bank")
     home.add_argument("--account", default="Checking")
     home.add_argument("--spending-positive", action="store_true", help="statement shows spending as positive numbers")
@@ -299,7 +300,16 @@ def perform(lab, args):
         return shadow.report(lab, args.source)
     if args.command == "briefing":
         info = recorder.describe(state=args.recorder_state)
-        return {"text": briefing.briefing_text(lab.agents(), info, args.recorder_state)}
+        text = briefing.briefing_text(lab.agents(), info, args.recorder_state)
+        if Path(args.household).exists():
+            home = household.Household(args.household)
+            try:
+                due = household.monthly_reminder(home.profile(), __import__("datetime").date.today())
+            finally:
+                home.close()
+            if due:
+                text += "\n" + due["text"]
+        return {"text": text}
     if args.command == "records":
         if not 1 <= args.limit <= 10000:
             raise ValueError("Choose a record limit between 1 and 10,000.")
@@ -380,6 +390,9 @@ def run_household(args):
             if not args.file:
                 raise ValueError("Choose a CSV statement with --file.")
             return home.import_csv(args.file, args.account, args.spending_positive)
+        if args.action == "reminder":
+            from datetime import date
+            return home.reminder(date.fromisoformat(args.date) if args.date else None)
         if args.action == "benefits":
             return {"text": home.benefits_text(), "profile": home.profile(), "rules_year": household.RULES["year"]}
         if args.action == "profile":

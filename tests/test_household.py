@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal as D
 from pathlib import Path
 
-from finance_lab import briefing, planner, recorder
+from finance_lab import briefing, household, planner, recorder
 from finance_lab.engine import Lab
 from finance_lab.household import Household, parse_money, parse_spoken_amount
 from finance_lab.markets import fixture_frames
@@ -272,3 +272,48 @@ class BriefingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BenefitsReminderTests(unittest.TestCase):
+    def test_ssi_reminder_comes_in_the_last_five_days(self):
+        from datetime import date
+        p = {"ssi": True, "countable_resources": "1850"}
+        self.assertIsNone(household.monthly_reminder(p, date(2026, 12, 26)))
+        due = household.monthly_reminder(p, date(2026, 12, 27))
+        self.assertEqual(due["keys"], ["2027-01-ssi"])
+        self.assertIn("in 5 days", due["text"])
+        self.assertIn("$150.00 of room", due["text"])
+        self.assertIn("tomorrow", household.monthly_reminder(p, date(2027, 2, 28))["text"])
+        over = household.monthly_reminder({"ssi": True, "countable_resources": "2100"}, date(2026, 12, 30))
+        self.assertIn("$100.00 over the limit", over["text"])
+
+    def test_ssdi_reminder_comes_in_the_first_week_about_last_month(self):
+        from datetime import date
+        p = {"ssdi": True}
+        due = household.monthly_reminder(p, date(2027, 1, 7))
+        self.assertEqual(due["keys"], ["2027-01-ssdi"])
+        self.assertIn("for December", due["text"])
+        self.assertIn("$1,210.00", due["text"])
+        self.assertIn("$1,690.00", due["text"])
+        self.assertIsNone(household.monthly_reminder(p, date(2027, 1, 8)))
+        blind = household.monthly_reminder({"ssdi": True, "blind": True}, date(2027, 1, 2))
+        self.assertIn("$2,830.00", blind["text"])
+        self.assertIsNone(household.monthly_reminder({}, date(2027, 1, 2)))
+
+    def test_notification_is_sent_once_and_shows_no_amounts(self):
+        import tempfile
+        from datetime import date
+        from finance_lab import briefing
+        with tempfile.TemporaryDirectory() as state:
+            due = household.monthly_reminder({"ssi": True, "countable_resources": "1850"}, date(2026, 12, 29))
+            sent_messages = []
+            status, previous = {"outcome": "recorded"}, {}
+            briefing.after_run(state, status, previous, None, {}, notifier=sent_messages.append, reminder=due)
+            self.assertEqual(sent_messages, [household.REMINDER_NOTICE])
+            self.assertNotIn("$", household.REMINDER_NOTICE)
+            again = {"outcome": "recorded"}
+            briefing.after_run(state, again, status, None, {}, notifier=sent_messages.append, reminder=due)
+            self.assertEqual(len(sent_messages), 1)
+            later = {"outcome": "recorded"}
+            briefing.after_run(state, later, again, None, {}, notifier=sent_messages.append, reminder=None)
+            self.assertEqual(later["reminders_sent"], ["2027-01-ssi"])

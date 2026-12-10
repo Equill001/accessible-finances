@@ -127,12 +127,27 @@ def _notify(database, state, status, previous, notifier):
         if Path(database).exists():
             from finance_lab.engine import Lab
             lab = Lab(str(database))
-        briefing.after_run(state, status, previous, lab, describe(state=state), notifier=notifier)
+        briefing.after_run(state, status, previous, lab, describe(state=state), notifier=notifier,
+                           reminder=_benefits_reminder())
     except Exception:  # noqa: BLE001 - a notification problem must never stop recording
         pass
     finally:
         if lab is not None:
             lab.close()
+
+
+def _benefits_reminder():
+    """The household benefits reminder due today, if the owner has set up a benefits profile."""
+    from datetime import date
+    from finance_lab import household
+    path = Path(os.environ.get("ACCESSIBLE_FINANCES_HOUSEHOLD", household.DEFAULT_PATH))
+    if not path.exists():
+        return None
+    home = household.Household(path)
+    try:
+        return household.monthly_reminder(home.profile(), date.today())
+    finally:
+        home.close()
 
 
 def _live_record(database):

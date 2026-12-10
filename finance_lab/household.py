@@ -390,8 +390,69 @@ class Household:
             self.db.execute("INSERT OR REPLACE INTO profile VALUES('answered','yes')")
         return "Benefits settings saved on this Mac."
 
-    def benefits_text(self):
-        return benefits_text(self.profile())
+    def benefits_text(self, today=None):
+        """The benefits check, with any monthly reminder due today read first."""
+        from datetime import date
+        due = monthly_reminder(self.profile(), today or date.today())
+        text = benefits_text(self.profile())
+        return ("Due now. " + due["text"] + "\n\n" + text) if due else text
+
+    def reminder(self, today=None):
+        from datetime import date
+        due = monthly_reminder(self.profile(), today or date.today())
+        return due or {"keys": [], "text": "No benefits reminder is due today. SSI reminders come in the last "
+                                            "five days of a month, and SSDI reminders in the first week."}
+
+
+REMINDER_NOTICE = ("Your monthly benefits check is ready. Open Household with Shift-Command-H, "
+                   "or press Shift-Command-B to hear it.")  # no amounts: notifications can show on a locked screen
+
+
+def monthly_reminder(p, today):
+    """Benefits reminders due on ``today`` (a date). Returns {"keys": [...], "text": ...} or None.
+
+    SSI counts what a person owns on the first day of each month, so its reminder comes in the last
+    five days before the first. SSDI is affected by work earnings, not savings, so its reminder comes
+    in the first week of a month and asks about the month just ended. Each key names one reminder
+    for one month, so a caller can send each only once.
+    """
+    from datetime import timedelta
+    r = RULES
+    keys, lines = [], []
+    first_next = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+    days_left = (first_next - today).days
+    if p.get("ssi") and days_left <= 5:
+        limit = r["ssi_resource_limit_couple"] if p.get("couple") else r["ssi_resource_limit"]
+        keys.append(f"{first_next:%Y-%m}-ssi")
+        when = "tomorrow" if days_left == 1 else f"in {days_left} days"
+        line = (f"SSI reminder. SSI counts what you own on the first of the month, which is {when}. "
+                f"The limit is {money(limit)}.")
+        if p.get("countable_resources") is not None:
+            room = limit - Decimal(p["countable_resources"])
+            line += (f" You last entered {money(p['countable_resources'])} in countable money, "
+                     + (f"which leaves {money(room)} of room." if room >= 0
+                        else f"which is {money(-room)} over the limit. Spending down or an ABLE account "
+                             "before the first can protect SSI; a benefits counselor can help.")
+                     + " If that has changed, update it in Benefits Settings.")
+        else:
+            line += " Enter your countable money in Benefits Settings so this reminder can tell you how close you are."
+        lines.append(line)
+    if p.get("ssdi") and today.day <= 7:
+        last = today.replace(day=1) - timedelta(days=1)
+        sga = r["sga_blind"] if p.get("blind") else r["sga"]
+        keys.append(f"{today:%Y-%m}-ssdi")
+        lines.append(
+            f"SSDI monthly check for {last:%B}. Did you earn money from work in {last:%B}? If so, report it to "
+            "Social Security promptly, at ssa.gov or 1-800-772-1213. "
+            f"Earnings above {money(r['trial_work_month'])} in a month use one of your nine trial work months. "
+            f"Above {money(sga)} counts as substantial work"
+            + (", using the limit for blind people." if p.get("blind") else ".")
+            + " Savings do not affect SSDI, and pretend money in this lab is not income. Investment gains are "
+              "usually not work earnings, but trading run like a business could be. A Work Incentives "
+              "Planning and Assistance counselor can check your situation for free, through choosework.ssa.gov.")
+    if not keys:
+        return None
+    return {"keys": keys, "text": "\n".join(lines)}
 
 
 def benefits_text(p):
