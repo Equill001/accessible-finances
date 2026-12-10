@@ -38,9 +38,7 @@ QUESTIONS = {
     "markets": ("Which markets should your agent work in? You can say Bitcoin, prediction markets, or both. "
                 "Whichever you choose, it reads both markets to make its decisions. If you are not sure, ask "
                 "me to explain."),
-    "risk": ("How do you feel about risk? Say careful, balanced or adventurous. Careful puts a quarter of the "
-             "money to work at once and stops early. Adventurous can use all of it and stops later. "
-             "There is no wrong answer."),
+    "risk": "",  # written from RISK below, so the explanation always matches the settings
     "capital": ("How much pretend money should it start with? Practising with an amount you might really use "
                 "one day makes the results easier to judge. For example, say 25 dollars."),
     "loss": ("What is the most it may lose before it stops itself? Say a dollar amount or a percent. "
@@ -75,9 +73,7 @@ FACTS = {
              "and keeps what it holds, so you can review it. It is checked at each new price, so a sudden "
              "move can take it a little past the limit. A single prediction contract can lose its whole "
              "cost if the answer is no."),
-    "risk": ("Risk here means how much of the money is put to work at once, and how far it may fall before "
-             "stopping. Careful: a quarter at work, stop after losing 10 percent. Balanced: half at work, "
-             "stop at 25 percent. Adventurous: all of it can be at work, stop at 50 percent."),
+    "risk": "",  # written from RISK below
     "source": ("Practice data is a made-up four-hour series that runs in seconds. It shows how the agent "
                "behaves but says nothing about real markets. Live uses real public prices, one observation at "
                "a time, so results build up over days. Turn on the background recorder, Command-B, to collect "
@@ -92,6 +88,20 @@ FACTS = {
                 "lose, and you confirm by saying I understand. You can pause it any time with Command-K, or "
                 "stop everything with Command-period."),
 }
+
+
+def _risk_words():
+    def level(name):
+        loss, exposure = RISK[name]
+        return f"{name.capitalize()}: up to {exposure:g} percent at work at once, stop after losing {loss:g} percent."
+    return " ".join(level(name) for name in RISK)
+
+
+QUESTIONS["risk"] = ("How do you feel about risk? Say careful, balanced or adventurous. " + _risk_words()
+                     + " There is no wrong answer.")
+FACTS["risk"] = ("Risk here means how much of the money is put to work at once, and how far it may fall before "
+                 "stopping. " + _risk_words())
+
 TOPIC_WORDS = [
     ("simulation", r"real money|pretend|fake money|simulat|safe|is this real|account"),
     ("prediction", r"prediction|kalshi|contract|event|yes.or.no|bet"),
