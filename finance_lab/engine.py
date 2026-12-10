@@ -1,0 +1,482 @@
+"""Deterministic USD paper wallets. Market adapters cannot execute transactions."""
+import csv
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_UP
+from pathlib import Path
+
+D = Decimal
+CENT = D("0.01")
+BTC_UNIT = D("0.00000001")
+BOTH = ("spot", "prediction")
+COHORTS = {
+    "crypto": (("spot",), ("spot",)),
+    "prediction": (("prediction",), ("prediction",)),
+    "crypto-informed": (BOTH, ("spot",)),
+    "prediction-informed": (BOTH, ("prediction",)),
+    "hybrid": (BOTH, BOTH),
+    "cash": ((), ()),
+    "passive": (("spot",), ("spot",)),
+}
+STRATEGIES = ("momentum", "cash", "passive")
+SOURCES = ("fixture", "live")
+ENGINE_VERSION = "paper-v1"
+
+
+def number(value):
+    try:
+        result = D(str(value))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Expected a decimal number.") from None
+    if not result.is_finite() or abs(result) > D("1e15") or result.as_tuple().exponent < -18:
+        raise ValueError("Number outside the supported precision or range.")
+    return result
+
+
+def plain(value):
+    """Lossless, JSON-safe decimal text."""
+    raw = format(value, "f")
+    return (raw.rstrip("0").rstrip(".") if "." in raw else raw) if value else "0"
+
+
+def instant(text):
+    if not isinstance(text, str):
+        raise ValueError("Time must be an ISO 8601 date with a UTC offset.")
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if dt.utcoffset() is None:
+        raise ValueError("Time requires a UTC offset.")
+    return dt.astimezone(timezone.utc)
+
+
+def time_key(text):
+    return instant(text).isoformat(timespec="microseconds")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def validate(frame):
+    try:
+        if frame["source"] not in SOURCES:
+            raise ValueError("Unknown observation source.")
+        when = instant(frame["timestamp"])
+        for market in BOTH:
+            q = frame[market]
+            bid, ask, bid_size, ask_size = (number(q[k]) for k in ("bid", "ask", "bid_size", "ask_size"))
+            if not (0 < bid <= ask and bid_size > 0 and ask_size > 0):
+                raise ValueError("Invalid executable quote or displayed depth.")
+            if not isinstance(q["symbol"], str) or not q["symbol"]:
+                raise ValueError("Quote requires an instrument.")
+            if instant(q["observed_at"]) > when:
+                raise ValueError("A quote cannot arrive from the future.")
+        if frame["spot"]["symbol"] != "BTC-USD":
+            raise ValueError("Unsupported spot instrument.")
+        event = frame["prediction"]
+        if number(event["ask"]) > 1 or instant(event["closes_at"]) <= when:
+            raise ValueError("YES quotes must belong to an open contract and be at most one dollar.")
+    except (KeyError, TypeError):
+        raise ValueError("Incomplete market frame.") from None
+
+
+def cash_rule(current, previous, executable):
+    return {}
+
+
+def passive_rule(current, previous, executable):
+    return {"spot": "buy"}
+
+
+def momentum_rule(current, previous, executable):
+    """One vote per observable market; a missing comparable observation means wait."""
+    if not current or current.keys() != previous.keys():
+        return {}
+    score = 0
+    for market, quote in current.items():
+        prior = previous[market]
+        if prior["symbol"] != quote["symbol"]:
+            return {}
+        move = D(quote["mid"]) - D(prior["mid"])
+        score += (move > 0) - (move < 0)
+    if score == 0:
+        return {}
+    return {market: "buy" if score > 0 else "sell" for market in executable}
+
+
+# Strategy functions receive only projected observations and permitted market names.
+RULES = {"momentum": momentum_rule, "cash": cash_rule, "passive": passive_rule}
+
+
+def wallet(capital):
+    return {
+        "cash": plain(capital), "positions": {}, "pending": {}, "previous": {},
+        "first_frame": None, "last_frame": None, "frames": 0, "fills": 0,
+        "fees": "0", "spread_cost": "0", "slippage_cost": "0", "operating_cost": "0",
+        "realized": "0", "peak": plain(capital), "drawdown_pct": "0",
+        "first_target_frame": None,
+    }
+
+
+def balance(w, initial):
+    values = sum((D(p["value"]) for p in w["positions"].values()), D(0))
+    basis = sum((D(p["basis"]) for p in w["positions"].values()), D(0))
+    equity = D(w["cash"]) + values - D(w["operating_cost"])
+    pnl = equity - initial
+    return {
+        "cash": w["cash"], "equity": plain(equity), "pnl": plain(pnl),
+        "return_pct": plain(100 * pnl / initial), "unrealized": plain(values - basis),
+        "realized": w["realized"], "fees": w["fees"], "spread_cost": w["spread_cost"],
+        "slippage_cost": w["slippage_cost"], "operating_cost": w["operating_cost"],
+        "drawdown_pct": w["drawdown_pct"], "fills": w["fills"], "frames": w["frames"],
+        "first_frame": w["first_frame"], "last_frame": w["last_frame"],
+        "first_target_frame": w["first_target_frame"],
+        "positions": list(w["positions"].values()),
+    }
+
+
+def mark(w, frame):
+    for pos in w["positions"].values():
+        quote = frame[pos["market"]]
+        pos["stale"] = pos["symbol"] != quote["symbol"]
+        pos["bid"] = "0" if pos["stale"] else str(quote["bid"])
+        pos["value"] = plain(D(pos["quantity"]) * D(pos["bid"]))
+
+
+def fee(price, quantity, market):
+    rate = D("0.006") if market == "spot" else D("0.02")
+    return (price * quantity * rate).quantize(CENT, rounding=ROUND_UP)
+
+
+def attempt_fill(w, cfg, frame, market, intent, markets):
+    """The broker independently checks permissions, capacity, units, and available dollars."""
+    if market not in markets or intent["side"] not in ("buy", "sell"):
+        return "rejection", "Order outside this agent's permissions.", {}
+    q = frame[market]
+    if intent["symbol"] != q["symbol"]:
+        return "rejection", "Contract changed before execution.", {}
+    if frame["source"] == "live" and (instant(frame["timestamp"]) - instant(intent["at"])).total_seconds() > 120:
+        return "rejection", "Live signal expired before the next quote.", {}
+    buy = intent["side"] == "buy"
+    touch = D(q["ask"] if buy else q["bid"])
+    depth = D(q["ask_size"] if buy else q["bid_size"])
+    slip = touch * D("0.0005") if market == "spot" else D("0.001")
+    price = touch + slip if buy else max(D(0), touch - slip)
+    if market == "prediction":
+        price = min(D(1), price)
+    unit = BTC_UNIT if market == "spot" else D(1)
+    pos = w["positions"].get(q["symbol"])
+    if not price:
+        return "rejection", "Modeled exit yields no proceeds.", {}
+    if buy:
+        if pos:
+            return "rejection", "Position already held.", {}
+        # Equal budget per executable market. Previously committed cost basis includes
+        # outstanding, unquoted contracts and cannot be redeployed on a ticker rollover.
+        used = sum((D(p["basis"]) for p in w["positions"].values() if p["market"] == market), D(0))
+        allocation = D(cfg["initial"]) * D(cfg["exposure_pct"]) / 100 / len(markets)
+        budget = min(D(w["cash"]), allocation - used)
+        rate = D("0.006") if market == "spot" else D("0.02")
+        # Search lot counts because the venue-style fee rounds up to a cent.
+        high = int(max(D(0), min(depth, budget / (price * (1 + rate)))) / unit)
+        low = 0
+        while low < high:
+            lots = (low + high + 1) // 2
+            size = lots * unit
+            if size * price + fee(price, size, market) <= budget:
+                low = lots
+            else:
+                high = lots - 1
+        quantity = low * unit
+    else:
+        if pos is None:
+            return "rejection", "No authorized position to sell.", {}
+        quantity = min(depth, D(pos["quantity"])).quantize(unit, rounding=ROUND_DOWN)
+    gross = quantity * price
+    charge = fee(price, quantity, market)
+    if quantity <= 0 or (market == "spot" and gross < 1):
+        return "rejection", "Budget or liquidity below the minimum order.", {}
+    if not buy and gross <= charge:
+        return "rejection", "Modeled exit fee consumes the proceeds.", {}
+    cash = D(w["cash"])
+    if buy:
+        w["cash"] = plain(cash - gross - charge)
+        w["positions"][q["symbol"]] = {
+            "symbol": q["symbol"], "market": market, "quantity": plain(quantity),
+            "basis": plain(gross + charge), "bid": str(q["bid"]), "stale": False,
+            "value": plain(D(q["bid"]) * quantity),
+        }
+    else:
+        old_qty, old_basis = D(pos["quantity"]), D(pos["basis"])
+        cost = old_basis if quantity == old_qty else old_basis * quantity / old_qty
+        w["cash"] = plain(cash + gross - charge)
+        w["realized"] = plain(D(w["realized"]) + gross - charge - cost)
+        if quantity == old_qty:
+            del w["positions"][q["symbol"]]
+        else:
+            pos.update(quantity=plain(old_qty - quantity), basis=plain(old_basis - cost))
+    spread_cost = quantity * (D(q["ask"]) - D(q["bid"])) / 2
+    slip_cost = quantity * abs(price - touch)
+    for key, value in (("fees", charge), ("spread_cost", spread_cost), ("slippage_cost", slip_cost)):
+        w[key] = plain(D(w[key]) + value)
+    side = intent["side"]
+    return "fill", f"Simulated {side} of {plain(quantity)} {q['symbol']}.", {
+        "symbol": q["symbol"], "market": market, "side": side, "quantity": plain(quantity),
+        "price": plain(price), "gross": plain(gross), "fee": plain(charge),
+        "spread_cost": plain(spread_cost), "slippage_cost": plain(slip_cost),
+        "signal_time": intent["at"], "quote_time": q["observed_at"],
+    }
+
+
+class Lab:
+    def __init__(self, path):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, isolation_level=None, timeout=10)
+        self.db.row_factory = sqlite3.Row
+        try:
+            self.db.execute("PRAGMA foreign_keys = ON")
+            with self._transaction():
+                version = self.db.execute("PRAGMA user_version").fetchone()[0]
+                if version not in (0, 1):
+                    raise ValueError("This database requires a different laboratory version.")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS agents (
+                    id INTEGER PRIMARY KEY, name TEXT NOT NULL, cohort TEXT NOT NULL,
+                    strategy TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL,
+                    config TEXT NOT NULL, wallet TEXT NOT NULL, comparison TEXT NOT NULL)""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS frames (
+                    source TEXT NOT NULL, key TEXT NOT NULL, frame TEXT NOT NULL,
+                    PRIMARY KEY(source, key))""")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS records (
+                    id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL REFERENCES agents(id),
+                    timestamp TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, data TEXT NOT NULL)""")
+                self.db.execute("CREATE INDEX IF NOT EXISTS agent_records ON records(agent_id,id)")
+                self.db.execute("PRAGMA user_version = 1")
+        except BaseException:
+            self.db.close()
+            raise
+
+    @contextmanager
+    def _transaction(self, write=True):
+        self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    def _record(self, agent_id, timestamp, kind, detail, data):
+        self.db.execute("INSERT INTO records(agent_id,timestamp,kind,detail,data) VALUES(?,?,?,?,?)",
+                        (agent_id, timestamp, kind, detail, json.dumps(data, allow_nan=False)))
+
+    def create(self, name, cohort, capital, strategy="momentum", source="fixture", *,
+               exposure_pct=None, max_loss_pct=100, target=10, cost_per_frame=0):
+        with self._transaction():
+            return self._create(name, cohort, capital, strategy, source, "", "paused",
+                                exposure_pct, max_loss_pct, target, cost_per_frame)
+
+    def create_comparison(self, capital, source="fixture"):
+        comparison = str(uuid.uuid4())
+        with self._transaction():
+            return [self._create(cohort, cohort, capital, "momentum", source,
+                                 comparison, "running", None, 100, 10, 0) for cohort in COHORTS]
+
+    def _create(self, name, cohort, capital, strategy, source, comparison, status,
+                exposure_pct, max_loss_pct, target, cost_per_frame):
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
+            raise ValueError("Agent name must contain 1 to 120 characters.")
+        if cohort not in COHORTS or source not in SOURCES or strategy not in STRATEGIES:
+            raise ValueError("Unknown cohort, strategy, or source.")
+        if cohort in ("cash", "passive"):
+            strategy = cohort
+        if strategy == "passive" and "spot" not in COHORTS[cohort][1]:
+            raise ValueError("Passive ownership requires permission for the spot market.")
+        capital, loss, target, cost = map(number, (capital, max_loss_pct, target, cost_per_frame))
+        default_exposure = 100 if strategy == "passive" else 50
+        exposure = number(default_exposure if exposure_pct is None else exposure_pct)
+        if not (CENT <= capital <= D("1e12") and 0 < exposure <= 100 and 0 < loss <= 100):
+            raise ValueError("Capital must be $0.01 to $1 trillion and limits must be above 0% and at most 100%.")
+        if capital != capital.quantize(CENT) or target <= 0 or cost < 0:
+            raise ValueError("Enter capital in whole cents, a positive target and a nonnegative operating cost.")
+        config = dict(initial=plain(capital), exposure_pct=plain(exposure), max_loss_pct=plain(loss),
+                      target=plain(target), cost_per_frame=plain(cost), engine=ENGINE_VERSION)
+        cur = self.db.execute("""INSERT INTO agents(name,cohort,strategy,source,status,config,wallet,comparison)
+            VALUES(?,?,?,?,?,?,?,?)""", (name.strip(), cohort, strategy, source, status,
+                                         json.dumps(config), json.dumps(wallet(capital)), comparison))
+        self._record(cur.lastrowid, now(), "lifecycle", f"Created {status} simulation.", config)
+        return cur.lastrowid
+
+    def set_status(self, agent_id, status):
+        if status not in ("paused", "running", "terminated"):
+            raise ValueError("Unknown agent status.")
+        with self._transaction():
+            row = self.db.execute("SELECT status,wallet FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if not row:
+                raise ValueError("Unknown agent.")
+            if row["status"] == status:
+                return
+            if row["status"] == "terminated":
+                raise ValueError("A terminated agent cannot restart.")
+            w = json.loads(row["wallet"])
+            w.update(pending={}, previous={})
+            self.db.execute("UPDATE agents SET status=?,wallet=? WHERE id=?", (status, json.dumps(w), agent_id))
+            self._record(agent_id, now(), "lifecycle", f"Agent {status}. Pending signals cleared.", {})
+
+    def latest_frame(self, source):
+        row = self.db.execute("SELECT frame FROM frames WHERE source=? ORDER BY key DESC LIMIT 1",
+                              (source,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def last_time(self, source):
+        frame = self.latest_frame(source)
+        return frame["timestamp"] if frame else None
+
+    def step(self, frame):
+        validate(frame)
+        body = json.dumps(frame, sort_keys=True, allow_nan=False)
+        key = time_key(frame["timestamp"])
+        with self._transaction():
+            row = self.db.execute("SELECT key,frame FROM frames WHERE source=? ORDER BY key DESC LIMIT 1",
+                                  (frame["source"],)).fetchone()
+            if row and key <= row["key"]:
+                if key == row["key"] and body == row["frame"]:
+                    return False
+                raise ValueError("Conflicting or out-of-order frame. Existing records are retained.")
+            self.db.execute("INSERT INTO frames(source,key,frame) VALUES(?,?,?)", (frame["source"], key, body))
+            for agent in self.db.execute("SELECT * FROM agents WHERE source=? AND status='running' ORDER BY id",
+                                         (frame["source"],)).fetchall():
+                self._advance(agent, frame)
+        return True
+
+    def _advance(self, agent, frame):
+        w, cfg = json.loads(agent["wallet"]), json.loads(agent["config"])
+        readable, executable = COHORTS[agent["cohort"]]
+        ts, agent_id = frame["timestamp"], agent["id"]
+        w["first_frame"] = w["first_frame"] or ts
+        w["last_frame"] = ts
+        w["frames"] += 1
+        w["operating_cost"] = plain(D(w["operating_cost"]) + D(cfg["cost_per_frame"]))
+        initial = D(cfg["initial"])
+        floor = initial * (1 - D(cfg["max_loss_pct"]) / 100)
+        mark(w, frame)
+        if D(balance(w, initial)["equity"]) > floor:
+            for market, intent in w["pending"].items():
+                kind, detail, data = attempt_fill(w, cfg, frame, market, intent, executable)
+                if kind == "fill":
+                    w["fills"] += 1
+                self._record(agent_id, ts, kind, detail, {"intent": intent, **data})
+                mark(w, frame)
+                if D(balance(w, initial)["equity"]) <= floor:
+                    break
+        w["pending"] = {}
+        metrics = balance(w, initial)
+        equity = D(metrics["equity"])
+        peak = max(D(w["peak"]), equity)
+        w["peak"] = plain(peak)
+        w["drawdown_pct"] = plain(max(D(w["drawdown_pct"]), 100 * (peak - equity) / peak))
+        if not w["first_target_frame"] and equity - initial >= D(cfg["target"]):
+            w["first_target_frame"] = ts
+        status = "running"
+        if equity <= floor:
+            status = "paused"
+            w["previous"] = {}
+            self._record(agent_id, ts, "lifecycle", "Loss threshold reached. Agent paused with holdings retained.", {})
+        else:
+            current = {m: {"mid": plain((D(frame[m]["bid"]) + D(frame[m]["ask"])) / 2),
+                           "symbol": frame[m]["symbol"]} for m in readable}
+            actions = RULES[agent["strategy"]](current, w["previous"], executable)
+            for market, side in actions.items():
+                if market not in executable or side not in ("buy", "sell"):
+                    raise ValueError("Strategy requested an unauthorized action.")
+                symbol = current[market]["symbol"]
+                if (side == "buy") == (symbol not in w["positions"]):
+                    w["pending"][market] = {"side": side, "symbol": symbol, "at": ts}
+            w["previous"] = current
+            detail = "Queued for the next observation." if w["pending"] else "Hold."
+            self._record(agent_id, ts, "decision", detail, {"visible": current, "orders": w["pending"]})
+        self._record(agent_id, ts, "valuation", "Paper portfolio marked at bid.", balance(w, initial))
+        self.db.execute("UPDATE agents SET status=?,wallet=? WHERE id=?", (status, json.dumps(w), agent_id))
+
+    def agents(self):
+        results = []
+        for row in self.db.execute("SELECT * FROM agents ORDER BY id"):
+            agent = dict(row)
+            cfg = json.loads(agent.pop("config"))
+            w = json.loads(agent.pop("wallet"))
+            results.append({**agent, **cfg, **balance(w, D(cfg["initial"]))})
+        return results
+
+    def _record_rows(self, agent_id=None, limit=None):
+        sql = "SELECT * FROM records"
+        args = []
+        if agent_id is not None:
+            sql += " WHERE agent_id=?"
+            args.append(agent_id)
+        if limit is not None:
+            if not isinstance(limit, int) or limit < 0:
+                raise ValueError("Record limit must be a nonnegative integer.")
+            sql = "SELECT * FROM (" + sql + " ORDER BY id DESC LIMIT ?) ORDER BY id"
+            args.append(limit)
+        else:
+            sql += " ORDER BY id"
+        for row in self.db.execute(sql, args):
+            item = dict(row)
+            item["data"] = json.loads(item["data"])
+            yield item
+
+    def records(self, agent_id=None, limit=None):
+        return list(self._record_rows(agent_id, limit))
+
+    def export(self, directory):
+        """Export one consistent SQLite snapshot; existing output files are preserved."""
+        root = Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        created = []
+        names = ("agents.csv", "records.csv", "frames.jsonl", "report.txt")
+        from contextlib import ExitStack
+        try:
+            with self._transaction(write=False), ExitStack() as stack:
+                files = []
+                for name in names:
+                    path = root / name
+                    files.append(stack.enter_context(path.open("x", encoding="utf-8", newline="")))
+                    created.append(path)
+                agents = self.agents()
+                fields = ["id", "name", "comparison", "cohort", "strategy", "source", "status",
+                          "initial", "cash", "equity", "pnl", "return_pct", "realized", "unrealized",
+                          "fees", "spread_cost", "slippage_cost", "operating_cost", "drawdown_pct",
+                          "fills", "frames", "first_frame", "last_frame", "target", "first_target_frame",
+                          "exposure_pct", "max_loss_pct", "cost_per_frame", "positions", "engine"]
+                summary = csv.DictWriter(files[0], fields)
+                summary.writeheader()
+                report = files[3]
+                report.write("Accessible Finances — simulated research results\n\n")
+                report.write("USD. Equity uses current bids and charges modeled operating costs. "
+                             "Unquoted contracts carry a zero mark pending observation. "
+                             "Review fees, exposure and observation windows before comparing rows. "
+                             "Regard a shared path as one market sample.\n\n")
+                for a in agents:
+                    summary.writerow({**a, "positions": json.dumps(a["positions"])})
+                    report.write(f"Agent {a['id']}, {a['name']}, {a['cohort']}, {a['source']}, {a['status']}. "
+                                 f"Starting ${a['initial']}, equity ${D(a['equity']):.2f}, "
+                                 f"net change ${D(a['pnl']):.2f} ({D(a['return_pct']):.2f}%). "
+                                 f"Maximum drawdown {D(a['drawdown_pct']):.2f}%. "
+                                 f"{a['fills']} fills across {a['frames']} frames. "
+                                 f"Comparison {a['comparison'] or 'individual'}.\n")
+                ledger = csv.DictWriter(files[1], ["id", "agent_id", "timestamp", "kind", "detail", "data"])
+                ledger.writeheader()
+                for event in self._record_rows():
+                    ledger.writerow({**event, "data": json.dumps(event["data"], sort_keys=True)})
+                for row in self.db.execute("SELECT frame FROM frames ORDER BY source,key"):
+                    files[2].write(row[0] + "\n")
+        except BaseException:
+            for path in created:
+                path.unlink()
+            raise
+        return [str(path) for path in created]

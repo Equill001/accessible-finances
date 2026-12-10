@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Command-line recovery interface and local bridge for the AppKit application."""
+import argparse
+import csv
+from datetime import datetime
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+
+# The Mac bundle launches this trusted entry point with Python isolated mode.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from finance_lab.engine import Lab
+from finance_lab.markets import fixture_frames, live_frame
+
+BASE = Path.home() / "Library/Application Support/Accessible Finances"
+DEFAULT_DB = BASE / "Experiments/First experiment.sqlite3"
+GROUPS = {
+    "crypto": "Bitcoin trades using Bitcoin information",
+    "prediction": "Prediction trades using prediction information",
+    "crypto-informed": "Bitcoin trades using both markets",
+    "prediction-informed": "Prediction trades using both markets",
+    "hybrid": "Trades in both markets using both markets",
+    "cash": "Benchmark holding cash",
+    "passive": "Benchmark holding Bitcoin",
+}
+SOURCES = {"fixture": "Synthetic offline demonstration", "live": "Prospective public-feed simulation",
+           "replay": "Retrospective replay of recorded quotes"}
+
+
+def instant(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def money(value):
+    return f"${Decimal(str(value)):,.2f}"
+
+
+def percent(value):
+    return f"{Decimal(str(value)):.2f}%"
+
+
+def snapshot(lab, source):
+    accounts = [a for a in lab.agents() if a["source"] == source]
+    frame = lab.latest_frame(source)
+    preview = frame is None and source == "fixture"
+    if preview:
+        frame = next(iter(fixture_frames()))
+    return {"agents": accounts, "source": source, "market": frame, "preview": preview}
+
+
+def market_text(state):
+    frame = state["market"]
+    if not frame:
+        return "No paired observation has been recorded in this experiment."
+    spot, event = frame["spot"], frame["prediction"]
+    preview = "Preview of first observation" if state["preview"] else "Last recorded observation"
+    return "\n".join([
+        SOURCES[state["source"]], f"{preview} at {frame['timestamp']} (UTC).", "",
+        f"Bitcoin spot, {spot['symbol']}", f"Bid {money(spot['bid'])} for {spot['bid_size']} BTC.",
+        f"Ask {money(spot['ask'])} for {spot['ask_size']} BTC.", f"Observed {spot['observed_at']}.", "",
+        f"Prediction market, YES contract. {event['title']}", f"Identifier {event['symbol']}.",
+        f"Bid {event['bid']} dollars for {event['bid_size']} contracts.",
+        f"Ask {event['ask']} dollars for {event['ask_size']} contracts.",
+        f"Observed {event['observed_at']}. Closes {event['closes_at']} (UTC).",
+        f"Contract rules. {event['rules']}",
+    ])
+
+
+def account_text(a):
+    lines = [
+        f"Agent {a['id']}. {a['name']}. {a['status'].capitalize()}.",
+        f"{GROUPS[a['cohort']]}. Strategy {a['strategy']}.",
+        f"Starting balance {money(a['initial'])}. Cash {money(a['cash'])}. "
+        f"Portfolio {money(a['equity'])}.",
+        f"Simulated gain or loss {money(a['pnl'])} ({percent(a['return_pct'])}). "
+        f"Maximum drawdown {percent(a['drawdown_pct'])}.",
+        f"Fees {money(a['fees'])}. Realized {money(a['realized'])}. Unrealized {money(a['unrealized'])}.",
+    ]
+    positions = a["positions"]
+    if positions:
+        for p in positions:
+            stale = " Last available bid is stale." if p["stale"] else ""
+            lines.append(f"Position {p['quantity']} {p['symbol']}. Marked value {money(p['value'])}.{stale}")
+    else:
+        lines.append("No open positions.")
+    if a.get("comparison"):
+        lines.append(f"Matched comparison {a['comparison']}.")
+    if a.get("first_frame"):
+        lines.append(f"Observation window {a['first_frame']} through {a['last_frame']}.")
+    return "\n".join(lines)
+
+
+def render_status(lab, source):
+    data = snapshot(lab, source)
+    data["market_text"] = market_text(data)
+    data["report_text"] = "\n\n".join(account_text(a) for a in data["agents"]) or (
+        "No simulated agents in this source. Create one agent or start a matched comparison.")
+    return data
+
+
+def tick(lab, args):
+    if args.source == "live":
+        frame = live_frame(allow_spot=args.allow_spot, allow_prediction=args.allow_prediction)
+    else:
+        last = lab.last_time("fixture")
+        frame = next((f for f in fixture_frames() if last is None or instant(f["timestamp"]) > instant(last)), None)
+        if frame is None:
+            return {"message": "Offline series complete. Review or export these results. Choose New Experiment to repeat.",
+                    "complete": True}
+    advanced = lab.step(frame)
+    return {"message": "Recorded one paired observation." if advanced else "This observation was already recorded.",
+            "complete": False}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Accessible Finances, a local simulation-only trading laboratory.")
+    parser.add_argument("--database", type=Path, default=DEFAULT_DB, help="SQLite experiment file")
+    parser.add_argument("--json", action="store_true", help="structured output for automation")
+    subs = parser.add_subparsers(dest="command", required=True)
+    for name in ("status", "create", "compare", "tick"):
+        cmd = subs.add_parser(name, help={
+            "status": "show agents and latest market information", "create": "create one paused agent",
+            "compare": "start five matched groups and two benchmarks", "tick": "record the next observation",
+        }[name])
+        choices = list(SOURCES) if name == "status" else ["fixture", "live"]
+        cmd.add_argument("--source", choices=choices, default="fixture")
+        if name in ("create", "compare"):
+            cmd.add_argument("--capital", default="25", help="simulated starting dollars per agent")
+        if name == "create":
+            cmd.add_argument("--name", required=True)
+            cmd.add_argument("--cohort", choices=GROUPS, default="crypto")
+        if name == "tick":
+            cmd.add_argument("--allow-spot", action="store_true", help="authorize spot feed and local recording")
+            cmd.add_argument("--allow-prediction", action="store_true", help="authorize event feed and local recording")
+    control = subs.add_parser("control", help="start, pause or terminate one agent")
+    control.add_argument("id", type=int)
+    control.add_argument("state", choices=["running", "paused", "terminated"])
+    subs.add_parser("pause-all", help="pause running agents in every source")
+    records = subs.add_parser("records", help="inspect decisions, fills and valuations")
+    records.add_argument("--agent", type=int)
+    records.add_argument("--limit", type=int, default=100)
+    export = subs.add_parser("export", help="export all agents and underlying evidence")
+    export.add_argument("directory", type=Path)
+    replay = subs.add_parser("replay", help="run a retrospective comparison on an authorized local recording in a new experiment")
+    replay.add_argument("file", type=Path)
+    replay.add_argument("--capital", default="25")
+    core = subs.add_parser("core", help="discover optional local Accessibility Core capabilities")
+    core.add_argument("--socket", type=Path)
+    return parser.parse_args()
+
+
+def perform(lab, args):
+    if args.command == "status":
+        return render_status(lab, args.source)
+    if args.command == "create":
+        name = args.name.strip()
+        if not name or len(name) > 100 or not name.isprintable():
+            raise ValueError("Use a printable agent name between 1 and 100 characters.")
+        agent = lab.create(name, args.cohort, args.capital, source=args.source)
+        return {"message": f"Created paused agent {agent}, {name}.", "id": agent}
+    if args.command == "compare":
+        ids = lab.create_comparison(args.capital, source=args.source)
+        return {"message": f"Started {len(ids)} matched simulated agents.", "ids": ids}
+    if args.command == "control":
+        lab.set_status(args.id, args.state)
+        return {"message": f"Agent {args.id} is {args.state}."}
+    if args.command == "pause-all":
+        count = lab.pause_all()
+        return {"message": f"Paused {count} running agents in this experiment."}
+    if args.command == "tick":
+        return tick(lab, args)
+    if args.command == "records":
+        if not 1 <= args.limit <= 10000:
+            raise ValueError("Choose a record limit between 1 and 10,000.")
+        rows = lab.records(agent_id=args.agent, limit=args.limit)
+        lines = [f"{r['timestamp']} · Agent {r['agent_id']} · {r['kind']}. {r['detail']}\n"
+                 + json.dumps(r["data"], ensure_ascii=False, sort_keys=True) for r in rows]
+        return {"records": rows, "text": "\n\n".join(lines) or "No records in this selection."}
+    if args.command == "export":
+        files = lab.export(args.directory)
+        return {"message": f"Exported {len(files)} files to {args.directory}.", "files": [str(f) for f in files]}
+    if args.command == "replay":
+        from finance_lab.markets import replay_frames
+        frames = list(replay_frames(args.file))
+        if not frames:
+            raise ValueError("Recording contains no observations.")
+        lab.create_comparison(args.capital, source="replay")
+        for frame in frames:
+            lab.step(frame)
+        return render_status(lab, "replay")
+    raise ValueError("Unknown command.")
+
+
+def main():
+    args = parse_args()
+    os.umask(0o077)
+    try:
+        if args.command == "core":
+            from finance_lab.core import discover
+            result = discover(args.socket)
+        else:
+            args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if args.command == "replay":
+                # Reserve exclusively so a concurrent process cannot replace an existing run.
+                with args.database.open("xb"):
+                    pass
+            lab = Lab(str(args.database))
+            try:
+                result = perform(lab, args)
+            finally:
+                lab.close()
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        elif "report_text" in result:
+            print(result["market_text"] + "\n\n" + result["report_text"])
+        else:
+            print(result.get("text") or result.get("message") or json.dumps(result, indent=2))
+        return 0
+    except (ValueError, OSError, RuntimeError, ArithmeticError, sqlite3.Error, KeyError) as exc:
+        msg = str(exc)
+        print(json.dumps({"error": msg}) if args.json else msg, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
