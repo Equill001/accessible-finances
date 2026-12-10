@@ -53,7 +53,7 @@ whether they increase the user's independent control and give honest, cost-inclu
 | **Spoken briefing** (Shift-Command-B) and recorder notifications: repeated failures, recovery, loss-limit pauses, daily briefing; can be turned off | **New** | `finance_lab/briefing.py` |
 | **Core activity connection** (`lab.py core connect/disconnect`, activity reports): built by the Archive and Core session, commit 2516d1c. App menu item Connect to Accessibility Core added here | **New** | `finance_lab/core.py`, `mac/FinanceWindow.swift` |
 | **Background recorder**: launch agent `org.accessible-finances.recorder` running `recorder run-once` every 60–3,600 s. It has a pause file, a 500 MB free-disk floor, an exclusive lock, a status file and a rotated log, and copies its own engine so it never needs the Documents folder. Pause All also pauses it. App window on Command-B | **New**. `run-once` verified with real feeds; install and remove tested with a fake launchctl only, **not yet installed on this Mac** | `finance_lab/recorder.py` |
-| Tests: 88 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
+| Tests: 103 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
 
 ## First results (synthetic data, not evidence)
 
@@ -125,3 +125,16 @@ open "$HOME/Library/Application Support/Accessible Finances/Build/Accessible Fin
 ```
 
 The default experiment file is `~/Library/Application Support/Accessible Finances/Experiments/First experiment.sqlite3`.
+
+## Notes added 2026-12-10 (director's goals)
+
+- Purpose, in the director's words: a crypto trading bot that is easy for people with disabilities to
+  use, to build financial safety nets and make informed, consensual decisions about their own money.
+  It is a disability accommodation for independence.
+- The director also wants crypto prediction markets and, later, other kinds of betting markets.
+  The charter keeps sports betting disabled; any new market type should be proposed and approved
+  separately, simulation-only first.
+- New this round: Describe a Strategy window (Command-D), monthly benefits
+  reminder (set per user in the private household file, never in the repo), method section draft in paper/METHODS.md, GitHub repository made public
+  (github.com/Equill001/accessible-finances). The newest work is on branch claude/restore-market-data;
+  main has not been updated.
