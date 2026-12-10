@@ -327,6 +327,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
             ("Check Accessibility Core", #selector(checkCore), "", cmd),
             ("Connect to Accessibility Core…", #selector(connectCore), "", cmd),
+            ("Stop Sending Activity to Core", #selector(disconnectCore), "", cmd),
         ])
         menu("Household", [
             ("Household Budget and Benefits…", #selector(openHousehold), "h", shiftCmd),
@@ -921,6 +922,8 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             }
         }
     }
+
+    @objc func disconnectCore() { perform(["core", "disconnect"]) }
 
     @objc func openPlanner() { planner.show() }
     @objc func openHousehold() { household.show() }
