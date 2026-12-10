@@ -22,7 +22,9 @@ COHORTS = {
     "passive": (("spot",), ("spot",)),
 }
 STRATEGIES = ("momentum", "cash", "passive")
-SOURCES = ("fixture", "live")
+SOURCES = ("fixture", "live", "replay")
+RECORDED = ("live", "replay")  # real observations, subject to freshness limits
+MAX_QUOTE_AGE = 120  # seconds
 ENGINE_VERSION = "paper-v1"
 
 
@@ -71,13 +73,24 @@ def validate(frame):
                 raise ValueError("Invalid executable quote or displayed depth.")
             if not isinstance(q["symbol"], str) or not q["symbol"]:
                 raise ValueError("Quote requires an instrument.")
-            if instant(q["observed_at"]) > when:
+            seen = instant(q["observed_at"])
+            if seen > when:
                 raise ValueError("A quote cannot arrive from the future.")
+            if frame["source"] in RECORDED and (when - seen).total_seconds() > MAX_QUOTE_AGE:
+                raise ValueError("Stale quote. Observations older than two minutes are not used.")
         if frame["spot"]["symbol"] != "BTC-USD":
             raise ValueError("Unsupported spot instrument.")
         event = frame["prediction"]
         if number(event["ask"]) > 1 or instant(event["closes_at"]) <= when:
             raise ValueError("YES quotes must belong to an open contract and be at most one dollar.")
+        settlements = frame.get("settlements", [])
+        if not isinstance(settlements, list) or len(settlements) > 64:
+            raise ValueError("Settlements must be a short list.")
+        for item in settlements:
+            if (not isinstance(item.get("symbol"), str) or not item["symbol"]
+                    or item["symbol"] == event["symbol"] or item.get("result") not in ("yes", "no")
+                    or instant(item["settled_at"]) > when):
+                raise ValueError("Each settlement needs a closed contract, a yes or no result and a past time.")
     except (KeyError, TypeError):
         raise ValueError("Incomplete market frame.") from None
 
@@ -137,6 +150,29 @@ def balance(w, initial):
     }
 
 
+def settle(w, frame):
+    """Apply published contract results to held YES positions. Returns ledger entries.
+
+    A YES contract pays one dollar if the result is yes and nothing if no. Settlement
+    is not a trade, so no trading fee, spread or slippage applies.
+    """
+    entries = []
+    for item in frame.get("settlements", []):
+        pos = w["positions"].get(item["symbol"])
+        if not pos or pos["market"] != "prediction":
+            continue
+        quantity, basis = D(pos["quantity"]), D(pos["basis"])
+        payout = quantity if item["result"] == "yes" else D(0)
+        w["cash"] = plain(D(w["cash"]) + payout)
+        w["realized"] = plain(D(w["realized"]) + payout - basis)
+        del w["positions"][item["symbol"]]
+        entries.append((f"Contract {item['symbol']} settled {item['result'].upper()}. "
+                        f"Paid ${payout:.2f} for {plain(quantity)} contracts.",
+                        {**item, "quantity": plain(quantity), "payout": plain(payout),
+                         "basis": plain(basis), "realized": plain(payout - basis)}))
+    return entries
+
+
 def mark(w, frame):
     for pos in w["positions"].values():
         quote = frame[pos["market"]]
@@ -157,7 +193,7 @@ def attempt_fill(w, cfg, frame, market, intent, markets):
     q = frame[market]
     if intent["symbol"] != q["symbol"]:
         return "rejection", "Contract changed before execution.", {}
-    if frame["source"] == "live" and (instant(frame["timestamp"]) - instant(intent["at"])).total_seconds() > 120:
+    if frame["source"] in RECORDED and (instant(frame["timestamp"]) - instant(intent["at"])).total_seconds() > 120:
         return "rejection", "Live signal expired before the next quote.", {}
     buy = intent["side"] == "buy"
     touch = D(q["ask"] if buy else q["bid"])
@@ -328,6 +364,25 @@ class Lab:
             self.db.execute("UPDATE agents SET status=?,wallet=? WHERE id=?", (status, json.dumps(w), agent_id))
             self._record(agent_id, now(), "lifecycle", f"Agent {status}. Pending signals cleared.", {})
 
+    def pause_all(self):
+        """Emergency stop: pause every running agent in every source and clear pending signals."""
+        with self._transaction():
+            rows = self.db.execute("SELECT id,wallet FROM agents WHERE status='running' ORDER BY id").fetchall()
+            for row in rows:
+                w = json.loads(row["wallet"])
+                w.update(pending={}, previous={})
+                self.db.execute("UPDATE agents SET status='paused',wallet=? WHERE id=?", (json.dumps(w), row["id"]))
+                self._record(row["id"], now(), "lifecycle", "Paused by pause-all. Pending signals cleared.", {})
+        return len(rows)
+
+    def open_symbols(self, source, market="prediction"):
+        """Instruments held by any agent of this source, for settlement lookups."""
+        held = set()
+        for row in self.db.execute("SELECT wallet FROM agents WHERE source=?", (source,)):
+            held.update(p["symbol"] for p in json.loads(row["wallet"])["positions"].values()
+                        if p["market"] == market)
+        return sorted(held)
+
     def latest_frame(self, source):
         row = self.db.execute("SELECT frame FROM frames WHERE source=? ORDER BY key DESC LIMIT 1",
                               (source,)).fetchone()
@@ -364,6 +419,8 @@ class Lab:
         w["operating_cost"] = plain(D(w["operating_cost"]) + D(cfg["cost_per_frame"]))
         initial = D(cfg["initial"])
         floor = initial * (1 - D(cfg["max_loss_pct"]) / 100)
+        for detail, data in settle(w, frame):
+            self._record(agent_id, ts, "settlement", detail, data)
         mark(w, frame)
         if D(balance(w, initial)["equity"]) > floor:
             for market, intent in w["pending"].items():

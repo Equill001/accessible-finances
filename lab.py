@@ -13,7 +13,7 @@ import sys
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from finance_lab.engine import Lab
-from finance_lab.markets import fixture_frames, live_frame
+from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
 BASE = Path.home() / "Library/Application Support/Accessible Finances"
 DEFAULT_DB = BASE / "Experiments/First experiment.sqlite3"
@@ -103,7 +103,8 @@ def render_status(lab, source):
 
 def tick(lab, args):
     if args.source == "live":
-        frame = live_frame(allow_spot=args.allow_spot, allow_prediction=args.allow_prediction)
+        frame = live_frame(allow_spot=args.allow_spot, allow_prediction=args.allow_prediction,
+                           settle=lab.open_symbols("live"))
     else:
         last = lab.last_time("fixture")
         frame = next((f for f in fixture_frames() if last is None or instant(f["timestamp"]) > instant(last)), None)
@@ -183,7 +184,6 @@ def perform(lab, args):
         files = lab.export(args.directory)
         return {"message": f"Exported {len(files)} files to {args.directory}.", "files": [str(f) for f in files]}
     if args.command == "replay":
-        from finance_lab.markets import replay_frames
         frames = list(replay_frames(args.file))
         if not frames:
             raise ValueError("Recording contains no observations.")
