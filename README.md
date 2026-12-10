@@ -37,6 +37,7 @@ The window uses white bold text on black and follows the interface size shared w
 - New Experiment: Option-Command-N.
 - Open Experiment: Command-O.
 - Export Results: Command-E.
+- Background Recorder: Command-B. This shows the recorder's status, with buttons to turn it on, pause, resume or turn off.
 - Replay a Recording, and Check Accessibility Core, have no shortcut.
 
 **Other menus**
@@ -50,6 +51,20 @@ The window uses white bold text on black and follows the interface size shared w
 3. Press Command-2 and read the Agents area. Compare each trading group with the two benchmarks: holding cash and holding Bitcoin.
 
 The practice data is synthetic and says nothing about real markets. Live public prices (Command-8) contact Coinbase and Kalshi without an account or key. The app asks your permission once each session before the first contact.
+
+## Background recorder
+
+The background recorder saves a live price observation every minute, or every 5, 15 or 60 minutes, into your current experiment. It works while you are signed in, even with the app closed. It is a standard macOS launch agent and is off until you turn it on (Command-B, then Turn On). Before switching it on, the app explains what it contacts. Nothing is recorded while the Mac sleeps or when less than 500 MB of disk space is free. Pause All (Command-period) also pauses it. Turning it off keeps everything already recorded.
+
+Keep recorded experiments in the app's own folder, which is the default. macOS blocks background jobs from Documents, Desktop and Downloads.
+
+Without the app:
+
+```bash
+/usr/bin/python3 lab.py recorder status
+/usr/bin/python3 lab.py recorder pause
+/usr/bin/python3 lab.py recorder uninstall
+```
 
 ## Command-line recovery interface
 

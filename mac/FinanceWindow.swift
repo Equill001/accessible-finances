@@ -37,7 +37,11 @@ final class LabBridge {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                 // -I: ignore the user's Python environment. -B: never write into the signed app bundle.
-                process.arguments = ["-I", "-B", script.path, "--database", database, "--json"] + args
+                var options = ["--database", database, "--json"]
+                if let state = ProcessInfo.processInfo.environment["ACCESSIBLE_FINANCES_RECORDER_STATE"] {
+                    options += ["--recorder-state", state]  // tests use a disposable recorder folder
+                }
+                process.arguments = ["-I", "-B", script.path] + options + args
                 let output = Pipe(), errors = Pipe()
                 process.standardOutput = output
                 process.standardError = errors
@@ -115,6 +119,8 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     private var liveFailures = 0
     private var sizeTimer: Timer?
     private(set) var lastAgents: [[String: Any]] = []
+    private(set) var recorderSummary = "Background recorder status unknown."
+    private var recorderInfo: [String: Any] = [:]
 
     static let experimentsFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Accessible Finances/Experiments")
@@ -311,6 +317,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("Replay a Recording…", #selector(replayRecording), "", cmd),
             ("Export Results…", #selector(exportResults), "e", cmd),
             ("-", nil, "", cmd),
+            ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
             ("Check Accessibility Core", #selector(checkCore), "", cmd),
         ])
         menu("View", [
@@ -361,9 +368,9 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         controlsButton.isEnabled = !busy
         exportButton.isEnabled = !busy
         pauseAllButton.isEnabled = true  // the emergency stop is never disabled
-        let recording = liveTimer == nil ? "" : " Recording live prices every minute."
+        let recording = liveTimer == nil ? "" : " Recording live prices every minute while open."
         statusLine.stringValue = "Simulation only. No real money is used. Experiment: \(experimentName). "
-            + "Source: \(sources[max(0, sourceMenu.indexOfSelectedItem)].title).\(recording)"
+            + "Source: \(sources[max(0, sourceMenu.indexOfSelectedItem)].title).\(recording) \(recorderShort)"
     }
 
     /// Run one laboratory command, then refresh the view. Only one command runs at a time,
@@ -389,8 +396,20 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         }
     }
 
+    private var recorderShort: String {
+        guard recorderInfo["installed"] as? Bool == true else { return "Background recorder off." }
+        return recorderInfo["paused"] as? Bool == true ? "Background recorder paused." : "Background recorder on."
+    }
+
     func refresh() {
         updateControls()
+        lab.run(["recorder", "status"]) { result in
+            if case .success(let reply) = result {
+                self.recorderInfo = reply
+                self.recorderSummary = reply["text"] as? String ?? self.recorderSummary
+                self.updateControls()
+            }
+        }
         lab.run(["status", "--source", source]) { result in
             switch result {
             case .success(let reply):
@@ -756,6 +775,73 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
                 case .failure(let error): self.announce("Export failed. \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    @objc func backgroundRecorder() {
+        guard window.attachedSheet == nil else { return }
+        lab.run(["recorder", "status"]) { result in
+            switch result {
+            case .success(let reply):
+                self.recorderInfo = reply
+                self.recorderSummary = reply["text"] as? String ?? ""
+                self.updateControls()
+                self.showRecorderSheet()
+            case .failure(let error):
+                self.announce("Could not read the background recorder status. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func showRecorderSheet() {
+        let installed = recorderInfo["installed"] as? Bool == true
+        let paused = recorderInfo["paused"] as? Bool == true
+        let alert = NSAlert()
+        alert.messageText = "Background Recorder"
+        alert.informativeText = recorderSummary
+        if !installed {
+            alert.addButton(withTitle: "Turn On…")
+        } else {
+            alert.addButton(withTitle: paused ? "Resume" : "Pause")
+            alert.addButton(withTitle: "Turn Off")
+        }
+        alert.addButton(withTitle: "Close")
+        ArchiveAppearance.styleSheet(alert.window)
+        alert.beginSheetModal(for: window) { response in
+            switch (installed, response) {
+            case (false, .alertFirstButtonReturn):
+                DispatchQueue.main.async { self.confirmRecorderInstall() }
+            case (true, .alertFirstButtonReturn):
+                self.perform(["recorder", paused ? "resume" : "pause"])
+            case (true, .alertSecondButtonReturn):
+                self.perform(["recorder", "uninstall"])
+            default:
+                break
+            }
+        }
+    }
+
+    private func confirmRecorderInstall() {
+        let interval = NSPopUpButton(frame: .zero, pullsDown: false)
+        let choices = [("Every minute", "60"), ("Every 5 minutes", "300"), ("Every 15 minutes", "900"), ("Every hour", "3600")]
+        interval.addItems(withTitles: choices.map(\.0))
+        interval.setAccessibilityLabel("How often to record")
+        let alert = NSAlert()
+        alert.messageText = "Turn on the background recorder?"
+        alert.informativeText = "macOS will record live public prices into the experiment \(experimentName) while "
+            + "you are signed in, even when this app is closed. Each recording contacts Coinbase and Kalshi without an "
+            + "account or key, and running agents trade pretend money on it. No real order can be placed. Nothing is "
+            + "recorded while the Mac sleeps. Pause All (Command-period) also pauses the recorder. Turn it off at any "
+            + "time from this window."
+        alert.accessoryView = form([("How often to record", interval)])
+        alert.addButton(withTitle: "Turn On Recorder")
+        alert.addButton(withTitle: "Cancel")
+        ArchiveAppearance.styleSheet(alert.window)
+        alert.window.initialFirstResponder = interval
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            let seconds = choices[max(0, interval.indexOfSelectedItem)].1
+            self.perform(["recorder", "install", "--interval", seconds, "--allow-spot", "--allow-prediction"])
         }
     }
 

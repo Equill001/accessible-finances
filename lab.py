@@ -12,6 +12,7 @@ import sys
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from finance_lab import recorder
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -133,6 +134,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Accessible Finances, a local simulation-only trading laboratory.")
     parser.add_argument("--database", type=Path, default=DEFAULT_DB, help="SQLite experiment file")
     parser.add_argument("--json", action="store_true", help="structured output for automation")
+    parser.add_argument("--recorder-state", type=Path, default=recorder.STATE, help=argparse.SUPPRESS)
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "create", "compare", "tick"):
         cmd = subs.add_parser(name, help={
@@ -164,6 +166,11 @@ def parse_args():
     replay = subs.add_parser("replay", help="run a retrospective comparison on an authorized local recording in a new experiment")
     replay.add_argument("file", type=Path)
     replay.add_argument("--capital", default="25")
+    rec = subs.add_parser("recorder", help="background recorder of live prices (macOS launch agent)")
+    rec.add_argument("action", choices=["status", "install", "uninstall", "pause", "resume", "run-once"])
+    rec.add_argument("--interval", type=int, default=60, help="seconds between recordings, 60 to 3600")
+    rec.add_argument("--allow-spot", action="store_true", help="authorize the Coinbase public feed")
+    rec.add_argument("--allow-prediction", action="store_true", help="authorize the Kalshi public feed")
     core = subs.add_parser("core", help="discover optional local Accessibility Core capabilities")
     core.add_argument("--socket", type=Path)
     return parser.parse_args()
@@ -189,7 +196,9 @@ def perform(lab, args):
         return {"message": f"Agent {args.id} is {args.state}."}
     if args.command == "pause-all":
         count = lab.pause_all()
-        return {"message": f"Paused {count} running agents in this experiment."}
+        recorder.pause(args.recorder_state, "Paused by Pause All.")
+        note = " Background recorder paused." if recorder.describe(state=args.recorder_state)["installed"] else ""
+        return {"message": f"Paused {count} running agents in this experiment.{note}"}
     if args.command == "tick":
         return tick(lab, args)
     if args.command == "records":
@@ -213,6 +222,28 @@ def perform(lab, args):
     raise ValueError("Unknown command.")
 
 
+def run_recorder(args):
+    state = args.recorder_state
+    if args.action == "run-once":
+        return recorder.record_once(args.database, state)
+    if args.action == "install":
+        if not (args.allow_spot and args.allow_prediction):
+            raise ValueError("The recorder contacts both public feeds. Authorize them with "
+                             "--allow-spot and --allow-prediction. No account or key is used.")
+        message = recorder.install(args.database, args.interval, source=Path(__file__).resolve().parent, state=state)
+        return {"message": message, **recorder.describe(state=state)}
+    if args.action == "uninstall":
+        return {"message": recorder.uninstall(state=state), **recorder.describe(state=state)}
+    if args.action == "pause":
+        recorder.pause(state)
+        return {"message": "Background recorder paused.", **recorder.describe(state=state)}
+    if args.action == "resume":
+        recorder.resume(state)
+        return {"message": "Background recorder resumed.", **recorder.describe(state=state)}
+    info = recorder.describe(state=state)
+    return {"message": info["text"], **info}
+
+
 def main():
     args = parse_args()
     os.umask(0o077)
@@ -220,6 +251,8 @@ def main():
         if args.command == "core":
             from finance_lab.core import discover
             result = discover(args.socket)
+        elif args.command == "recorder":
+            result = run_recorder(args)
         else:
             args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if args.command == "replay":

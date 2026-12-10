@@ -37,6 +37,8 @@ func runSmokeTest(_ controller: FinanceWindow) {
         }
     }
     guard lab.item(withTitle: "Pause All Agents")?.keyEquivalent == "." else { fail("Pause All must be Command-period.") }
+    guard NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Background Recorder…")?
+            .keyEquivalent == "b" else { fail("Background Recorder command missing.") }
     guard NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Focused Area") != nil else {
         fail("Speech menu missing.")
     }
@@ -57,7 +59,10 @@ func runSmokeTest(_ controller: FinanceWindow) {
                   waitFor("Records area does not show the pause.", {
                       controller.records.string.contains("Paused by pause-all")
                   }) {
-                    print("Smoke test passed: window, labels, shortcuts, comparison, practice series and Pause All.")
+                    guard controller.statusLine.stringValue.contains("Background recorder") else {
+                        fail("Status line does not report the background recorder.")
+                    }
+                    print("Smoke test passed: window, labels, shortcuts, comparison, practice series, Pause All and recorder status.")
                     exit(0)
                   }
                 }

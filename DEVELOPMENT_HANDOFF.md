@@ -40,7 +40,8 @@ whether they increase the user's independent control and give honest, cost-inclu
 | Optional Accessibility Core discovery (read-only, fails closed) | Working (Codex) | `finance_lab/core.py` |
 | **Accessible Mac app** (AppKit, VoiceOver labels, shortcuts for every command, announcements, shared Archive/Core size, Personal Voice speech, live-price consent each session, timed live recording while open, experiments, export, replay, Core check) | **New**. Smoke test passes; on-screen VoiceOver walk-through still pending | `mac/` |
 | CLI additions: `tick --count`, `create --max-loss-pct --start` | New | `lab.py` |
-| Tests: 36 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
+| **Background recorder**: launch agent `org.accessible-finances.recorder` running `recorder run-once` every 60–3,600 s. It has a pause file, a 500 MB free-disk floor, an exclusive lock, a status file and a rotated log, and copies its own engine so it never needs the Documents folder. Pause All also pauses it. App window on Command-B | **New**. `run-once` verified with real feeds; install and remove tested with a fake launchctl only, **not yet installed on this Mac** | `finance_lab/recorder.py` |
+| Tests: 47 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
 
 ## First results (synthetic data, not evidence)
 
@@ -53,8 +54,8 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 
 1. **VoiceOver walk-through of the Mac app by the project director.** Report any control that
    is hard to find, hear or understand. The app has not yet been checked on screen.
-2. **Background recorder**: a launchd agent that runs `tick --source live` every minute,
-   with a pause file, a log and a low-disk check.
+2. **Turn on the recorder for a first real data collection** (Command-B in the app). After a few
+   days, export the experiment and check for gaps, failures and settlement records.
 3. **Statistical controls** before reading any result: random-entry null, split-half sign check,
    cost sensitivity. Adapt the *methods* from Cody Hurst's Strategy Lab (see the license note
    below).
@@ -68,7 +69,11 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
   from Core (MIT), speech adapted from Core, and the bundled `lab.py` run with
   `/usr/bin/python3 -I -B`. All accounting stays in Python, and the app only displays and asks.
 - Pause All (Command-period) is never disabled. It also stops timed live recording.
-- Live recording in the app runs only while the app is open. A launchd recorder is still future work.
+- Live recording inside the app runs only while the app is open. The background recorder is the
+  supported way to collect data with the app closed.
+- The recorder writes state to `~/Library/Application Support/Accessible Finances/Recorder`.
+  Each install copies `lab.py` and `finance_lab` to `Recorder/engine`, so reinstall after updating the code.
+- A pause file, not unloading the agent, is how Pause All stops the recorder. It is instant and reversible.
 
 - Kept Codex's architecture (Python standard library, SQLite, Decimal arithmetic). No new dependencies.
 - Live data needs **both** `--allow-spot` and `--allow-prediction`, because a frame pairs the two
@@ -99,6 +104,7 @@ open "$HOME/Library/Application Support/Accessible Finances/Build/Accessible Fin
 /usr/bin/python3 lab.py status
 /usr/bin/python3 lab.py tick --source live --allow-spot --allow-prediction
 /usr/bin/python3 lab.py pause-all
+/usr/bin/python3 lab.py recorder status
 ```
 
 The default experiment file is `~/Library/Application Support/Accessible Finances/Experiments/First experiment.sqlite3`.

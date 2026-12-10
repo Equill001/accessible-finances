@@ -18,7 +18,8 @@ class CliTests(unittest.TestCase):
         self.folder.cleanup()
 
     def run_lab(self, *args, ok=True, database=None):
-        result = subprocess.run([sys.executable, "-I", str(LAB), "--database", str(database or self.db), "--json", *args],
+        result = subprocess.run([sys.executable, "-I", str(LAB), "--database", str(database or self.db), "--json",
+                                 "--recorder-state", str(Path(self.folder.name) / "recorder"), *args],
                                 capture_output=True, text=True, timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -67,6 +68,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("error", self.run_lab("replay", str(recording), ok=False))
         fresh = Path(self.folder.name) / "replay.sqlite3"
         self.assertIn("no observations", self.run_lab("replay", str(recording), ok=False, database=fresh)["error"])
+
+    def test_pause_all_also_pauses_the_recorder(self):
+        self.run_lab("pause-all")
+        self.assertTrue((Path(self.folder.name) / "recorder" / "paused").exists())
+        self.assertEqual(self.run_lab("recorder", "run-once")["outcome"], "paused")
+        self.assertFalse(self.run_lab("recorder", "resume")["paused"])
+        self.assertIn("--allow-spot", self.run_lab("recorder", "install", ok=False)["error"])
 
     def test_core_probe_is_optional(self):
         result = self.run_lab("core", "--socket", str(Path(self.folder.name) / "absent.sock"))
