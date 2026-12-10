@@ -19,7 +19,8 @@ class CliTests(unittest.TestCase):
 
     def run_lab(self, *args, ok=True, database=None):
         result = subprocess.run([sys.executable, "-I", str(LAB), "--database", str(database or self.db), "--json",
-                                 "--recorder-state", str(Path(self.folder.name) / "recorder"), *args],
+                                 "--recorder-state", str(Path(self.folder.name) / "recorder"),
+                                 "--core-state", str(Path(self.folder.name) / "core"), *args],
                                 capture_output=True, text=True, timeout=60)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)

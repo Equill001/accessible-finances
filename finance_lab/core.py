@@ -1,4 +1,5 @@
 """Optional, read-only discovery for Accessibility Core's local v1 service."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -67,3 +68,103 @@ def discover(socket_path=None):
         return _unavailable("Core returned an unreadable discovery response.")
     return {"available": True, "version": 1, "capabilities": capabilities,
             "interfaces": interfaces, "message": "Core answered the version 1 discovery request."}
+
+
+# ---- Connected app: activity log (Core hub plan, stage 1) ----------------------
+# Finances reports only operational facts: which command ran, whether it finished,
+# how long it took and the error type. Never amounts, prices, names or records.
+DEFAULT_SOCKET = Path.home() / ".accessibility-core" / "core.sock"
+TOKEN_FILE = "core-activity.token"
+ACTIVITY_SCOPE = "app.activity.v1"
+_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
+
+
+def _request(message, socket_path=None, timeout=0.5):
+    path = Path(socket_path).expanduser() if socket_path is not None else DEFAULT_SOCKET
+    folder, endpoint = path.parent.lstat(), path.lstat()
+    if (not stat.S_ISDIR(folder.st_mode) or not stat.S_ISSOCK(endpoint.st_mode)
+            or any(info.st_uid != os.getuid() or info.st_mode & 0o077 for info in (folder, endpoint))):
+        raise OSError("Core requires a private, owner-only local socket.")
+    deadline = time.monotonic() + timeout
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(timeout)
+        client.connect(str(path))
+        client.sendall(json.dumps({"version": 1, **message}).encode() + b"\n")
+        data = bytearray()
+        while len(data) <= 65536 and b"\n" not in data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            client.settimeout(remaining)
+            part = client.recv(4096)
+            if not part:
+                break
+            data.extend(part)
+    reply = json.loads(data.decode("utf-8"))
+    if not isinstance(reply, dict):
+        raise ValueError("Unreadable Core reply.")
+    return reply
+
+
+def _read_token(state):
+    try:
+        fd = os.open(Path(state) / TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return None
+        data = stream.read(66)
+    return data[:-1].decode("ascii") if re.fullmatch(rb"[a-f0-9]{64}\n", data) else None
+
+
+def connect(token, state, socket_path=None):
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token.strip()):
+        raise ValueError("Paste the 64-character token from Accessibility Core → Connect Accessible Finances.")
+    token = token.strip()
+    try:
+        reply = _request({"action": "app.scopes", "token": token}, socket_path, timeout=1)
+    except (OSError, ValueError):
+        raise ValueError("Accessibility Core is not running. Start it in the Core panel and try again.")
+    if ACTIVITY_SCOPE not in reply.get("scopes", []):
+        raise ValueError("Core did not accept this token. In Core choose Connect Accessible Finances for a new one.")
+    state = Path(state)
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp = state / (TOKEN_FILE + ".new")
+    temp.unlink(missing_ok=True)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(token + "\n")
+    os.replace(temp, state / TOKEN_FILE)
+    report("core-connect", "finished", 0, state=state, socket_path=socket_path)
+    return {"connected": True, "message": "Accessible Finances now sends its activity log to Accessibility Core. "
+            "It sends command names, outcomes and timings only, never amounts or prices."}
+
+
+def disconnect(state):
+    (Path(state) / TOKEN_FILE).unlink(missing_ok=True)
+    return {"connected": False, "message": "Accessible Finances stopped sending activity to Core."}
+
+
+def connection(state):
+    connected = _read_token(state) is not None
+    return {"connected": connected, "message": ("Sending activity to Core." if connected
+                                                else "Not sending activity to Core.")}
+
+
+def report(operation, status, duration_ms, cause="-", run="-", state=None, socket_path=None):
+    """Best effort. Returns True when Core stored or already had the event; never raises."""
+    try:
+        token = _read_token(state) if state is not None else None
+        if token is None:
+            return False
+        cause = cause if cause == "-" or _LABEL.fullmatch(cause) else "error"
+        event = {"time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                 "operation": operation if _LABEL.fullmatch(operation) else "command",
+                 "status": status, "duration_ms": max(0, min(int(duration_ms), 86_400_000)),
+                 "cause": cause, "run": run}
+        reply = _request({"action": "activity.report", "token": token, "events": [event]}, socket_path)
+        return "error" not in reply
+    except Exception:  # noqa: BLE001 - Core is optional; reporting must never break Finances.
+        return False

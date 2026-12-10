@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
+import time
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -184,6 +185,8 @@ def parse_args():
     parser.add_argument("--database", type=Path, default=DEFAULT_DB, help="SQLite experiment file")
     parser.add_argument("--json", action="store_true", help="structured output for automation")
     parser.add_argument("--recorder-state", type=Path, default=recorder.STATE, help=argparse.SUPPRESS)
+    parser.add_argument("--core-state", type=Path, help=argparse.SUPPRESS,
+                        default=Path(os.environ.get("ACCESSIBLE_FINANCES_CORE_STATE", BASE)))
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "create", "compare", "tick"):
         cmd = subs.add_parser(name, help={
@@ -223,7 +226,9 @@ def parse_args():
     rec.add_argument("--interval", type=int, default=60, help="seconds between recordings, 60 to 3600")
     rec.add_argument("--allow-spot", action="store_true", help="authorize the Coinbase public feed")
     rec.add_argument("--allow-prediction", action="store_true", help="authorize the Kalshi public feed")
-    core = subs.add_parser("core", help="discover optional local Accessibility Core capabilities")
+    core = subs.add_parser("core", help="optional local Accessibility Core: discover, connect or disconnect")
+    core.add_argument("action", nargs="?", default="discover", choices=["discover", "connect", "disconnect", "status"],
+                      help="connect reads {\"token\": ...} as JSON on standard input")
     core.add_argument("--socket", type=Path)
     return parser.parse_args()
 
@@ -296,13 +301,35 @@ def run_recorder(args):
     return {"message": info["text"], **info}
 
 
+def run_core(args):
+    from finance_lab import core
+    if args.action == "connect":
+        data = json.loads(sys.stdin.read(4096) or "{}")
+        return core.connect(data.get("token") if isinstance(data, dict) else None, args.core_state, args.socket)
+    if args.action == "disconnect":
+        return core.disconnect(args.core_state)
+    result = core.discover(args.socket)
+    result.update({"activity": core.connection(args.core_state)})
+    return result
+
+
+def report_to_core(args, started, error=None):
+    """Tell Core (if connected) which command ran and how it ended. Never amounts or names."""
+    if args.command == "core":
+        return
+    from finance_lab import core
+    name = args.command + (f"-{args.action}" if args.command == "recorder" else "")
+    core.report(name, "failed" if error else "finished", (time.monotonic() - started) * 1000,
+                cause=type(error).__name__.lower() if error else "-", state=args.core_state)
+
+
 def main():
     args = parse_args()
     os.umask(0o077)
+    started = time.monotonic()
     try:
         if args.command == "core":
-            from finance_lab.core import discover
-            result = discover(args.socket)
+            result = run_core(args)
         elif args.command == "recorder":
             result = run_recorder(args)
         else:
@@ -322,8 +349,10 @@ def main():
             print(result["market_text"] + "\n\n" + result["report_text"])
         else:
             print(result.get("text") or result.get("message") or json.dumps(result, indent=2))
+        report_to_core(args, started)
         return 0
     except (ValueError, OSError, RuntimeError, ArithmeticError, sqlite3.Error, KeyError) as exc:
+        report_to_core(args, started, exc)
         msg = str(exc)
         print(json.dumps({"error": msg}) if args.json else msg, file=sys.stderr)
         return 1
