@@ -13,7 +13,7 @@ import time
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from finance_lab import briefing, household, judge, planner, recorder, shadow
+from finance_lab import briefing, custom, household, judge, planner, recorder, shadow
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -262,6 +262,14 @@ def parse_args():
     home.add_argument("--pattern", help="rule: text to match in descriptions")
     home.add_argument("--category", help="rule or budget category")
     home.add_argument("--amount", help="budget: monthly dollars (0 removes it)")
+    words = subs.add_parser("strategy", help="describe a strategy in your own words: read it back, test it, start it")
+    words.add_argument("action", choices=["read", "test", "start"])
+    words.add_argument("--text", required=True, help="the strategy in your own words")
+    words.add_argument("--risk", choices=list(planner.RISK), default="careful")
+    words.add_argument("--capital", default="25")
+    words.add_argument("--name", default="")
+    words.add_argument("--consent", default="", help='start: the words "I understand"')
+    words.add_argument("--ai", choices=["auto", "off"], default=os.environ.get("ACCESSIBLE_FINANCES_PLANNER_AI", "auto"))
     core = subs.add_parser("core", help="optional local Accessibility Core: discover, connect or disconnect")
     core.add_argument("action", nargs="?", default="discover", choices=["discover", "connect", "disconnect", "status"],
                       help="connect reads {\"token\": ...} as JSON on standard input")
@@ -383,6 +391,24 @@ def run_planner(args):
 PROFILE_YES = {"yes": True, "y": True, "true": True, "on": True, "no": False, "n": False, "false": False, "off": False}
 
 
+def run_strategy(args):
+    ai = planner.LocalAI() if args.ai == "auto" else None
+    reading = custom.understand(args.text, ai)
+    if args.action == "read" or not reading["ready"]:
+        return reading
+    loss, exposure = planner.RISK[args.risk]
+    if args.action == "test":
+        return {**custom.test_strategy(reading["spec"], args.database, capital=args.capital,
+                                       exposure_pct=exposure, max_loss_pct=loss), "spec": reading["spec"]}
+    args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lab = Lab(str(args.database))
+    try:
+        return custom.start_strategy(lab, reading["spec"], name=args.name, consent=args.consent,
+                                     capital=args.capital, exposure_pct=exposure, max_loss_pct=loss)
+    finally:
+        lab.close()
+
+
 def run_household(args):
     home = household.Household(args.household)
     try:
@@ -438,7 +464,8 @@ def report_to_core(args, started, error=None):
     if args.command == "core":
         return
     from finance_lab import core
-    name = args.command + (f"-{args.action}" if args.command in ("recorder", "planner", "household") else "")
+    name = args.command + (f"-{args.action}" if args.command in ("recorder", "planner", "household", "strategy")
+                           else "")
     core.report(name, "failed" if error else "finished", (time.monotonic() - started) * 1000,
                 cause=type(error).__name__.lower() if error else "-", state=args.core_state)
 
@@ -464,6 +491,8 @@ def main():
             result = run_planner(args)
         elif args.command == "household":
             result = run_household(args)
+        elif args.command == "strategy":
+            result = run_strategy(args)
         else:
             args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if args.command == "replay":

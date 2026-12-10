@@ -24,7 +24,7 @@ COHORTS = {
     "cash": ((), ()),
     "passive": (("spot",), ("spot",)),
 }
-STRATEGIES = ("momentum", "fairvalue", "random", "cash", "passive")
+STRATEGIES = ("momentum", "fairvalue", "random", "cash", "passive", "custom")
 SOURCES = ("fixture", "live", "replay")
 RECORDED = ("live", "replay")  # real observations, subject to freshness limits
 MAX_QUOTE_AGE = 120  # seconds
@@ -228,9 +228,109 @@ def momentum_rule(current, previous, executable, context=None):
     return {market: "buy" if score > 0 else "sell" for market in executable}
 
 
+# A strategy described in words is stored as data from this fixed vocabulary, never as code.
+# Buy conditions must all hold; any one sell condition sells. No sell conditions: hold to settlement.
+RULE_KINDS = {
+    "buy": ("price_below", "price_above", "edge_above", "minutes_left_above", "minutes_left_below",
+            "btc_up_pct", "btc_down_pct"),
+    "sell": ("profit_cents", "loss_cents", "price_above", "minutes_left_below", "profit_pct", "loss_pct"),
+}
+RULE_LIMITS = {"price_below": (1, 99), "price_above": (1, 99), "edge_above": (0, 50),
+               "minutes_left_above": (0, 1440), "minutes_left_below": (1, 1440),
+               "btc_up_pct": (0.01, 50), "btc_down_pct": (0.01, 50), "profit_cents": (1, 99),
+               "loss_cents": (1, 99), "profit_pct": (0.1, 100), "loss_pct": (0.1, 100)}
+CONTRACT_KINDS = {"price_below", "price_above", "edge_above", "minutes_left_above", "minutes_left_below",
+                  "profit_cents", "loss_cents"}
+BITCOIN_KINDS = {"profit_pct", "loss_pct"}
+NEEDS_BITCOIN_PRICES = {"edge_above", "btc_up_pct", "btc_down_pct"}
+MOVE_WINDOW = 3600  # "in the last hour"
+
+
+def check_rules(spec):
+    """Validate a strategy described in words. Returns the group it needs; plain-language errors."""
+    if not isinstance(spec, dict) or spec.get("market") not in ("prediction", "spot"):
+        raise ValueError("A strategy must trade either Kalshi contracts or Bitcoin.")
+    market, buy, sell = spec["market"], spec.get("buy"), spec.get("sell", [])
+    if not isinstance(buy, list) or not 1 <= len(buy) <= 4 or not isinstance(sell, list) or len(sell) > 4:
+        raise ValueError("A strategy needs one to four conditions for buying and at most four for selling.")
+    for side, items in (("buy", buy), ("sell", sell)):
+        for item in items:
+            if not isinstance(item, dict) or item.get("kind") not in RULE_KINDS[side]:
+                raise ValueError(f"One of the {side}ing conditions is not one the lab understands.")
+            kind = item["kind"]
+            if market == "spot" and kind in CONTRACT_KINDS:
+                raise ValueError("Contract prices and minutes left only apply to Kalshi contracts. For Bitcoin, "
+                                 "use Bitcoin moves, and profit or loss in percent.")
+            if market == "prediction" and kind in BITCOIN_KINDS:
+                raise ValueError("For Kalshi contracts, give profit or loss in cents per contract, not percent.")
+            low, high = RULE_LIMITS[kind]
+            try:
+                value = float(item["value"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("Every condition needs a number.") from None
+            if not low <= value <= high:
+                raise ValueError(f"A number in one condition is out of range. It must be from {low:g} to {high:g}.")
+    if market == "spot":
+        return "crypto"
+    return "prediction-informed" if any(i["kind"] in NEEDS_BITCOIN_PRICES for i in buy + sell) else "prediction"
+
+
+def custom_rule(current, previous, executable, context):
+    """Apply a checked rule set from check_rules. Buy prices use the ask, sell prices the bid."""
+    spec, notes = context["rules"], context["notes"]
+    market = spec["market"]
+    quote = current.get(market)
+    if not quote or market not in executable:
+        notes["reason"] = "Waiting for this market's prices."
+        return {}
+    bid, ask = float(quote["bid"]), float(quote["ask"])
+    now_s = instant(context["time"]).timestamp()
+    minutes = None
+    if market == "prediction":
+        minutes = (instant(quote["closes_at"]).timestamp() - now_s) / 60
+    spot, move, fair = current.get("spot"), None, None
+    if spot and context["history"]:
+        past = next((h for h in context["history"] if instant(h[0]).timestamp() >= now_s - MOVE_WINDOW), None)
+        if past and instant(past[0]).timestamp() <= now_s - MOVE_WINDOW / 2:  # at least half an hour of history
+            move = 100 * (float(spot["mid"]) / float(past[1]) - 1)
+    if spot and market == "prediction" and quote.get("strike") is not None:
+        sigma = volatility(context["history"])
+        if sigma is not None:
+            fair = fair_probability(float(spot["mid"]), float(quote["strike"]), sigma, minutes * 60)
+    position = context["positions"].get(quote["symbol"])
+    cost = float(position["basis"]) / float(position["quantity"]) if position else None
+
+    def holds(item, price):
+        kind, value = item["kind"], float(item["value"])
+        checks = {
+            "price_below": lambda: price < value / 100, "price_above": lambda: price > value / 100,
+            "edge_above": lambda: fair is not None and fair - ask > value / 100,
+            "minutes_left_above": lambda: minutes is not None and minutes > value,
+            "minutes_left_below": lambda: minutes is not None and minutes < value,
+            "btc_up_pct": lambda: move is not None and move > value,
+            "btc_down_pct": lambda: move is not None and move < -value,
+            "profit_cents": lambda: cost is not None and (bid - cost) * 100 >= value,
+            "loss_cents": lambda: cost is not None and (cost - bid) * 100 >= value,
+            "profit_pct": lambda: cost is not None and 100 * (bid / cost - 1) >= value,
+            "loss_pct": lambda: cost is not None and 100 * (1 - bid / cost) >= value,
+        }
+        return checks[kind]()
+
+    notes.update(bid=bid, ask=ask)
+    if minutes is not None:
+        notes["minutes_left"] = round(minutes, 1)
+    if move is not None:
+        notes["bitcoin_move_pct_last_hour"] = round(move, 3)
+    if fair is not None:
+        notes["fair"] = round(fair, 4)
+    if quote["symbol"] not in context["held"]:
+        return {market: "buy"} if all(holds(c, ask) for c in spec["buy"]) else {}
+    return {market: "sell"} if any(holds(c, bid) for c in spec["sell"]) else {}
+
+
 # Strategy functions receive only projected observations and permitted market names.
 RULES = {"momentum": momentum_rule, "fairvalue": fairvalue_rule, "random": random_rule,
-         "cash": cash_rule, "passive": passive_rule}
+         "cash": cash_rule, "passive": passive_rule, "custom": custom_rule}
 
 
 def wallet(capital):
@@ -438,6 +538,23 @@ class Lab:
             return self._create(name, cohort, capital, strategy, source, "", "paused",
                                 exposure_pct, max_loss_pct, target, cost_per_frame)
 
+    def create_custom(self, spec, name, capital, source="fixture", *, exposure_pct=None, max_loss_pct=100):
+        """A strategy described in words, with a coin-flip control and holding cash beside it."""
+        cohort = check_rules(spec)
+        control = "crypto" if spec["market"] == "spot" else "prediction"
+        comparison = str(uuid.uuid4())
+        rules = {k: spec[k] for k in ("market", "buy", "sell") if k in spec}
+        rules["words"] = str(spec.get("words", ""))[:2000]
+        with self._transaction():
+            return [
+                self._create(f"Your strategy: {name}"[:120], cohort, capital, "custom", source, comparison,
+                             "running", exposure_pct, max_loss_pct, 10, 0, rules=rules),
+                self._create("Random trades (no-skill control)", control, capital, "random", source, comparison,
+                             "running", exposure_pct, max_loss_pct, 10, 0),
+                self._create("Holding cash (benchmark)", "cash", capital, "cash", source, comparison,
+                             "running", None, 100, 10, 0),
+            ]
+
     def create_comparison(self, capital, source="fixture", strategy="momentum"):
         if strategy == "momentum":
             plan = [(cohort, cohort, "momentum") for cohort in COHORTS]
@@ -451,7 +568,7 @@ class Lab:
                     for name, cohort, rule in plan]
 
     def _create(self, name, cohort, capital, strategy, source, comparison, status,
-                exposure_pct, max_loss_pct, target, cost_per_frame):
+                exposure_pct, max_loss_pct, target, cost_per_frame, rules=None):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 120:
             raise ValueError("Agent name must contain 1 to 120 characters.")
         if cohort not in COHORTS or source not in SOURCES or strategy not in STRATEGIES:
@@ -460,6 +577,8 @@ class Lab:
             strategy = cohort
         if strategy == "passive" and "spot" not in COHORTS[cohort][1]:
             raise ValueError("Passive ownership requires permission for the spot market.")
+        if strategy == "custom" and (rules is None or check_rules(rules) != cohort):
+            raise ValueError("A strategy described in words must be created from its checked rules.")
         if strategy == "fairvalue" and COHORTS[cohort][0] != BOTH:
             raise ValueError("The fair-value strategy reads both markets. Choose a group informed by both.")
         capital, loss, target, cost = map(number, (capital, max_loss_pct, target, cost_per_frame))
@@ -471,6 +590,8 @@ class Lab:
             raise ValueError("Enter capital in whole cents, a positive target and a nonnegative operating cost.")
         config = dict(initial=plain(capital), exposure_pct=plain(exposure), max_loss_pct=plain(loss),
                       target=plain(target), cost_per_frame=plain(cost), engine=ENGINE_VERSION)
+        if strategy == "custom":
+            config["rules"] = rules
         cur = self.db.execute("""INSERT INTO agents(name,cohort,strategy,source,status,config,wallet,comparison)
             VALUES(?,?,?,?,?,?,?,?)""", (name.strip(), cohort, strategy, source, status,
                                          json.dumps(config), json.dumps(wallet(capital)), comparison))
@@ -590,7 +711,7 @@ class Lab:
                     current[m].update(closes_at=q["closes_at"], strike=strike_of(q))
             notes = {}
             context = {"history": w["history"], "time": ts, "seed": agent_id, "notes": notes,
-                       "held": set(w["positions"])}
+                       "held": set(w["positions"]), "positions": w["positions"], "rules": cfg.get("rules")}
             actions = RULES[agent["strategy"]](current, w["previous"], executable, context)
             for market, side in actions.items():
                 if market not in executable or side not in ("buy", "sell"):
@@ -654,7 +775,7 @@ class Lab:
                           "initial", "cash", "equity", "pnl", "return_pct", "realized", "unrealized",
                           "fees", "spread_cost", "slippage_cost", "operating_cost", "drawdown_pct",
                           "fills", "frames", "first_frame", "last_frame", "target", "first_target_frame",
-                          "exposure_pct", "max_loss_pct", "cost_per_frame", "positions", "engine"]
+                          "exposure_pct", "max_loss_pct", "cost_per_frame", "positions", "engine", "rules"]
                 summary = csv.DictWriter(files[0], fields)
                 summary.writeheader()
                 report = files[3]
@@ -664,7 +785,8 @@ class Lab:
                              "Review fees, exposure and observation windows before comparing rows. "
                              "Regard a shared path as one market sample.\n\n")
                 for a in agents:
-                    summary.writerow({**a, "positions": json.dumps(a["positions"])})
+                    summary.writerow({**a, "positions": json.dumps(a["positions"]),
+                                      "rules": json.dumps(a["rules"]) if a.get("rules") else ""})
                     report.write(f"Agent {a['id']}, {a['name']}, {a['cohort']}, {a['source']}, {a['status']}. "
                                  f"Starting ${a['initial']}, equity ${D(a['equity']):.2f}, "
                                  f"net change ${D(a['pnl']):.2f} ({D(a['return_pct']):.2f}%). "
