@@ -13,7 +13,7 @@ import time
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from finance_lab import recorder
+from finance_lab import briefing, household, planner, recorder
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -185,6 +185,8 @@ def parse_args():
     parser.add_argument("--database", type=Path, default=DEFAULT_DB, help="SQLite experiment file")
     parser.add_argument("--json", action="store_true", help="structured output for automation")
     parser.add_argument("--recorder-state", type=Path, default=recorder.STATE, help=argparse.SUPPRESS)
+    parser.add_argument("--household", type=Path, help="household (budget and benefits) database",
+                        default=Path(os.environ.get("ACCESSIBLE_FINANCES_HOUSEHOLD", household.DEFAULT_PATH)))
     parser.add_argument("--core-state", type=Path, help=argparse.SUPPRESS,
                         default=Path(os.environ.get("ACCESSIBLE_FINANCES_CORE_STATE", BASE)))
     subs = parser.add_subparsers(dest="command", required=True)
@@ -222,10 +224,31 @@ def parse_args():
     replay.add_argument("file", type=Path)
     replay.add_argument("--capital", default="25")
     rec = subs.add_parser("recorder", help="background recorder of live prices (macOS launch agent)")
-    rec.add_argument("action", choices=["status", "install", "uninstall", "pause", "resume", "run-once"])
+    rec.add_argument("action", choices=["status", "install", "uninstall", "pause", "resume", "run-once",
+                                        "notify-on", "notify-off"])
+    rec.add_argument("--hour", type=int, help="local hour for the daily briefing notification, 0 to 23")
     rec.add_argument("--interval", type=int, default=60, help="seconds between recordings, 60 to 3600")
     rec.add_argument("--allow-spot", action="store_true", help="authorize the Coinbase public feed")
     rec.add_argument("--allow-prediction", action="store_true", help="authorize the Kalshi public feed")
+    subs.add_parser("briefing", help="plain spoken summary of the recorder and live agents")
+    plan = subs.add_parser("planner", help="plain-language conversation that sets up one agent with informed consent")
+    plan.add_argument("action", choices=["start", "say", "accept", "show"])
+    plan.add_argument("--id", type=int, help="conversation number from planner start")
+    plan.add_argument("--text", default="", help="what you say, or the confirmation 'I understand'")
+    plan.add_argument("--ai", choices=["auto", "off"], default="auto",
+                      help="auto: use a local Ollama model on this Mac if one is running")
+    home = subs.add_parser("household", help="bank statement import, monthly summary, budgets and benefits check")
+    home.add_argument("action", choices=["summary", "import", "benefits", "profile", "rule", "budget"])
+    home.add_argument("--file", type=Path, help="CSV statement exported from your bank")
+    home.add_argument("--account", default="Checking")
+    home.add_argument("--spending-positive", action="store_true", help="statement shows spending as positive numbers")
+    home.add_argument("--month", help="YYYY-MM; default is the latest month")
+    home.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                      help="profile: ssi, ssdi, medicaid, able, couple, blind (yes/no); countable_resources, "
+                           "able_balance, monthly_work_earnings (dollars)")
+    home.add_argument("--pattern", help="rule: text to match in descriptions")
+    home.add_argument("--category", help="rule or budget category")
+    home.add_argument("--amount", help="budget: monthly dollars (0 removes it)")
     core = subs.add_parser("core", help="optional local Accessibility Core: discover, connect or disconnect")
     core.add_argument("action", nargs="?", default="discover", choices=["discover", "connect", "disconnect", "status"],
                       help="connect reads {\"token\": ...} as JSON on standard input")
@@ -258,6 +281,9 @@ def perform(lab, args):
         return {"message": f"Paused {count} running agents in this experiment.{note}"}
     if args.command == "tick":
         return tick(lab, args)
+    if args.command == "briefing":
+        info = recorder.describe(state=args.recorder_state)
+        return {"text": briefing.briefing_text(lab.agents(), info, args.recorder_state)}
     if args.command == "records":
         if not 1 <= args.limit <= 10000:
             raise ValueError("Choose a record limit between 1 and 10,000.")
@@ -282,7 +308,10 @@ def perform(lab, args):
 def run_recorder(args):
     state = args.recorder_state
     if args.action == "run-once":
-        return recorder.record_once(args.database, state)
+        return recorder.record_once(args.database, state, notifier=briefing.notify)
+    if args.action in ("notify-on", "notify-off"):
+        message = briefing.save_settings(state, args.action == "notify-on", args.hour)
+        return {"message": message, **briefing.settings(state)}
     if args.action == "install":
         if not (args.allow_spot and args.allow_prediction):
             raise ValueError("The recorder contacts both public feeds. Authorize them with "
@@ -298,7 +327,69 @@ def run_recorder(args):
         recorder.resume(state)
         return {"message": "Background recorder resumed.", **recorder.describe(state=state)}
     info = recorder.describe(state=state)
-    return {"message": info["text"], **info}
+    return {"message": info["text"], **info, "notifications": briefing.settings(state)}
+
+
+def run_planner(args):
+    home = household.Household(args.household)
+    try:
+        ai = planner.LocalAI() if args.ai == "auto" else None
+        if args.action == "start":
+            return planner.start(home, args.ai, ai)
+        if args.id is None:
+            raise ValueError("Give the conversation number with --id.")
+        if args.action == "show":
+            state = planner.load(home, args.id)
+            text = "\n\n".join(("You: " if t["who"] == "you" else "Planner: ") + t["text"] for t in state["transcript"])
+            return {"id": args.id, "step": state["step"], "ready": state["step"] == "review", "text": text,
+                    "agent": state.get("agent")}
+        lab = Lab(str(args.database))
+        try:
+            if args.action == "accept":
+                return planner.accept(home, lab, args.id, args.text)
+            return planner.say(home, args.id, args.text, ai, lab)
+        finally:
+            lab.close()
+    finally:
+        home.close()
+
+
+PROFILE_YES = {"yes": True, "y": True, "true": True, "on": True, "no": False, "n": False, "false": False, "off": False}
+
+
+def run_household(args):
+    home = household.Household(args.household)
+    try:
+        if args.action == "import":
+            if not args.file:
+                raise ValueError("Choose a CSV statement with --file.")
+            return home.import_csv(args.file, args.account, args.spending_positive)
+        if args.action == "benefits":
+            return {"text": home.benefits_text(), "profile": home.profile(), "rules_year": household.RULES["year"]}
+        if args.action == "profile":
+            changes = {}
+            for item in args.set:
+                key, _, value = item.partition("=")
+                key = key.strip().lower()
+                if key in household.PROFILE_FLAGS:
+                    if value.strip().lower() not in PROFILE_YES:
+                        raise ValueError(f"Use yes or no for {key}.")
+                    changes[key] = PROFILE_YES[value.strip().lower()]
+                else:
+                    changes[key] = value.strip()
+            message = home.set_profile(**changes) if changes else "No changes."
+            return {"message": message, "profile": home.profile(), "text": home.benefits_text()}
+        if args.action == "rule":
+            if not (args.pattern and args.category):
+                raise ValueError("Give --pattern and --category.")
+            return {"message": home.add_rule(args.pattern, args.category)}
+        if args.action == "budget":
+            if not (args.category and args.amount is not None):
+                raise ValueError("Give --category and --amount.")
+            return {"message": home.set_budget(args.category, args.amount)}
+        return home.summary(args.month)
+    finally:
+        home.close()
 
 
 def run_core(args):
@@ -318,7 +409,7 @@ def report_to_core(args, started, error=None):
     if args.command == "core":
         return
     from finance_lab import core
-    name = args.command + (f"-{args.action}" if args.command == "recorder" else "")
+    name = args.command + (f"-{args.action}" if args.command in ("recorder", "planner", "household") else "")
     core.report(name, "failed" if error else "finished", (time.monotonic() - started) * 1000,
                 cause=type(error).__name__.lower() if error else "-", state=args.core_state)
 
@@ -332,6 +423,10 @@ def main():
             result = run_core(args)
         elif args.command == "recorder":
             result = run_recorder(args)
+        elif args.command == "planner":
+            result = run_planner(args)
+        elif args.command == "household":
+            result = run_household(args)
         else:
             args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if args.command == "replay":
@@ -348,7 +443,7 @@ def main():
         elif "report_text" in result:
             print(result["market_text"] + "\n\n" + result["report_text"])
         else:
-            print(result.get("text") or result.get("message") or json.dumps(result, indent=2))
+            print(result.get("text") or result.get("reply") or result.get("message") or json.dumps(result, indent=2))
         report_to_core(args, started)
         return 0
     except (ValueError, OSError, RuntimeError, ArithmeticError, sqlite3.Error, KeyError) as exc:

@@ -72,12 +72,13 @@ def resume(state=STATE):
         pass
 
 
-def record_once(database, state=STATE, *, record=None, disk_free=None):
+def record_once(database, state=STATE, *, record=None, disk_free=None, notifier=None):
     """Run one scheduled attempt. Returns the status dictionary that was saved.
 
     ``record(database)`` performs the observation and returns a message; it defaults to a
     live tick with both public feeds. ``disk_free(path)`` returns free bytes. Both are
-    injectable so tests never touch the network or the real disk limits.
+    injectable so tests never touch the network or the real disk limits. ``notifier(message)``
+    posts notifications about problems and the daily briefing; without it none are sent.
     """
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -108,9 +109,26 @@ def record_once(database, state=STATE, *, record=None, disk_free=None):
     if outcome == "recorded":
         status["last_success"] = status["last_attempt"]
         status["recorded"] = int(previous.get("recorded", 0)) + 1
+    if notifier is not None:
+        _notify(database, state, status, previous, notifier)
     _write_json(state / "status.json", status)
     _log(state, {"time": status["last_attempt"], "outcome": outcome, "message": message})
     return status
+
+
+def _notify(database, state, status, previous, notifier):
+    from finance_lab import briefing
+    lab = None
+    try:
+        if Path(database).exists():
+            from finance_lab.engine import Lab
+            lab = Lab(str(database))
+        briefing.after_run(state, status, previous, lab, describe(state=state), notifier=notifier)
+    except Exception:  # noqa: BLE001 - a notification problem must never stop recording
+        pass
+    finally:
+        if lab is not None:
+            lab.close()
 
 
 def _live_record(database):

@@ -1,0 +1,274 @@
+"""Household statements, benefits check, the consent planner, and briefing notifications."""
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from decimal import Decimal as D
+from pathlib import Path
+
+from finance_lab import briefing, planner, recorder
+from finance_lab.engine import Lab
+from finance_lab.household import Household, parse_money, parse_spoken_amount
+from finance_lab.markets import fixture_frames
+
+STATEMENT = """Bank of Example
+Account ending 1234
+Date,Description,Amount
+10/01/2026,SSA TREAS 310 XXSOC SEC,994.00
+10/01/2026,RENT PAYMENT OCTOBER,-700.00
+10/03/2026,KROGER #123,-54.20
+10/03/2026,KROGER #123,-54.20
+10/05/2026,NETFLIX.COM,-15.49
+10/09/2026,TRANSFER TO SAVINGS,-100.00
+11/01/2026,SSA TREAS 310 XXSOC SEC,994.00
+11/01/2026,RENT PAYMENT NOVEMBER,-700.00
+11/04/2026,KROGER #123,-61.10
+11/05/2026,NETFLIX.COM,-15.49
+11/06/2026,MYSTERY SHOP,-20.00
+not a date,broken row,-1
+"""
+
+
+class FakeAI:
+    model = "fake-model"
+
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def choose(self):
+        return self.model
+
+    def chat(self, system, user, json_mode=False):
+        self.calls.append((system, user, json_mode))
+        return self.reply
+
+
+class HouseholdTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.csv = Path(self.folder.name) / "statement.csv"
+        self.csv.write_text(STATEMENT)
+        self.home = Household(":memory:")
+        self.addCleanup(self.home.close)
+
+    def test_parsing_money_as_people_write_it(self):
+        self.assertEqual(parse_money("$1,234.56"), D("1234.56"))
+        self.assertEqual(parse_money("(12.00)"), D("-12.00"))
+        self.assertIsNone(parse_money("n/a"))
+        for text, value in (("fifty bucks", "50"), ("a hundred", "100"), ("twenty five dollars", "25"),
+                            ("2.5k", "2500"), ("$40", "40"), ("two hundred fifty", "250")):
+            self.assertEqual(parse_spoken_amount(text), D(value), text)
+        self.assertIsNone(parse_spoken_amount("not sure"))
+
+    def test_import_categorizes_keeps_same_day_purchases_and_skips_reimports(self):
+        first = self.home.import_csv(self.csv)
+        self.assertEqual(first["added"], 11)  # two identical Kroger purchases on one day both count
+        self.assertEqual(first["unreadable"], 1)
+        self.assertIn("largest money out was $700.00 for RENT PAYMENT", first["message"])
+        again = self.home.import_csv(self.csv)
+        self.assertEqual((again["added"], again["duplicates"]), (0, 11))
+        cats = {r["description"]: r["category"] for r in self.home.db.execute("SELECT * FROM transactions")}
+        self.assertEqual(cats["SSA TREAS 310 XXSOC SEC"], "Benefits income")
+        self.assertEqual(cats["RENT PAYMENT OCTOBER"], "Housing")
+        self.assertEqual(cats["KROGER #123"], "Groceries")
+        self.assertEqual(cats["TRANSFER TO SAVINGS"], "Transfers")
+
+    def test_monthly_summary_budget_rules_and_recurring(self):
+        self.home.import_csv(self.csv)
+        self.home.set_budget("Groceries", "100")
+        self.home.add_rule("mystery shop", "Gifts")
+        text = self.home.summary("2026-10")["text"]
+        self.assertIn("October 2026. Money in $994.00. Money out $823.89. Left over $170.11.", text)
+        self.assertIn("Transfers, $100.00, are not counted", text)
+        self.assertIn("Budget for Groceries: $108.40 of $100.00 used, $8.40 over.", text)
+        latest = self.home.summary()
+        self.assertEqual(latest["month"], "2026-11")
+        self.assertIn("Gifts $20.00", latest["text"])
+        self.assertIn("Spending was", latest["text"])
+        names = {r["name"] for r in latest["recurring"]}
+        self.assertIn("Netflix.Com", names)
+        self.assertNotIn("Mystery Shop", names)
+
+    def test_debit_credit_columns_and_spending_positive(self):
+        other = Path(self.folder.name) / "card.csv"
+        other.write_text("Posted Date,Payee,Debit,Credit\n2026-11-02,SPOTIFY,9.99,\n2026-11-03,PAYMENT THANK YOU,,50.00\n")
+        self.home.import_csv(other, "Card")
+        amounts = sorted(r["amount"] for r in self.home.db.execute("SELECT amount FROM transactions"))
+        self.assertEqual(amounts, ["-9.99", "50.00"])
+        flipped = Path(self.folder.name) / "flipped.csv"
+        flipped.write_text("Date,Description,Amount\n11/09/2026,COFFEE,4.50\n")
+        self.home.import_csv(flipped, "Card", spending_positive=True)
+        self.assertEqual(self.home.db.execute("SELECT amount FROM transactions WHERE description='COFFEE'").fetchone()[0],
+                         "-4.50")
+        bad = Path(self.folder.name) / "bad.csv"
+        bad.write_text("Name,Value\nx,1\n")
+        with self.assertRaises(ValueError):
+            self.home.import_csv(bad)
+
+    def test_benefits_check_uses_2026_figures_and_headroom(self):
+        self.assertIn("have not said", self.home.benefits_text())
+        self.home.set_profile(ssi=True, countable_resources="1850")
+        text = self.home.benefits_text()
+        self.assertIn("The resource limit is $2,000.00", text)
+        self.assertIn("leaves $150.00 of room", text)
+        self.assertIn("close to the limit", text)
+        self.assertIn("$994.00 a month", text)
+        self.home.set_profile(ssi=False, ssdi=True, blind=True, monthly_work_earnings="1500")
+        text = self.home.benefits_text()
+        self.assertIn("$2,830.00", text)
+        self.assertIn("below the substantial work limit and above the trial work amount", text)
+        with self.assertRaises(ValueError):
+            self.home.set_profile(ssi="maybe")
+
+
+class PlannerTests(unittest.TestCase):
+    def setUp(self):
+        self.home, self.lab = Household(":memory:"), Lab(":memory:")
+        self.addCleanup(self.home.close)
+        self.addCleanup(self.lab.close)
+
+    def talk(self, *messages, ai=None, mode="off"):
+        sid = planner.start(self.home, mode, ai)["id"]
+        replies = [planner.say(self.home, sid, m, ai, self.lab) for m in messages]
+        return sid, replies
+
+    def test_full_conversation_records_consent_before_start(self):
+        sid, replies = self.talk("prediction markets", "I'm nervous", "fifty dollars", "yes", "live", "skip")
+        review = replies[-1]
+        self.assertTrue(review["ready"])
+        for phrase in ("pretend money", "$50.00", "pauses itself", "$45.00", "Command-period",
+                       "not known to make money", "background recorder"):
+            self.assertIn(phrase, review["reply"])
+        self.assertEqual(self.lab.agents(), [])  # nothing starts without the words
+        not_yet = planner.say(self.home, sid, "sounds good", None, self.lab)
+        self.assertIn("Nothing has started", not_yet["reply"])
+        with self.assertRaises(ValueError):
+            planner.accept(self.home, self.lab, sid, "yes")
+        done = planner.say(self.home, sid, "I understand", None, self.lab)
+        agent = self.lab.agents()[0]
+        self.assertEqual((agent["cohort"], agent["strategy"], agent["source"], agent["status"]),
+                         ("prediction-informed", "fairvalue", "live", "running"))
+        self.assertEqual((agent["max_loss_pct"], agent["exposure_pct"], agent["initial"]), ("10", "25", "50"))
+        consent = [r for r in self.lab.records(agent["id"]) if r["kind"] == "consent"][0]["data"]
+        self.assertIn("pauses itself", consent["consent_text"])
+        self.assertEqual(len(consent["consent_sha256"]), 64)
+        self.assertTrue(any(t["text"] == "I'm nervous" for t in consent["conversation"]))
+        self.assertIn("Started agent", done["reply"])
+        with self.assertRaises(ValueError):
+            planner.accept(self.home, self.lab, sid, "I understand")  # never twice
+
+    def test_questions_go_back_change_and_start_over(self):
+        sid, replies = self.talk("what is a prediction market?", "both", "go back", "bitcoin",
+                                 "balanced", "1000000", "100", "20%", "practice", "SSI")
+        self.assertIn("yes-or-no questions", replies[0]["reply"])
+        self.assertEqual(replies[2]["step"], "markets")
+        self.assertIn("did not catch", replies[5]["reply"])  # over the $100,000 practice limit
+        self.assertTrue(replies[-1]["ready"])
+        self.assertIn("SSI's 2,000 dollar limit", replies[-1]["reply"])
+        changed = planner.say(self.home, sid, "change the risk", None, self.lab)
+        self.assertEqual(changed["step"], "risk")
+        back = planner.say(self.home, sid, "adventurous", None, self.lab)
+        self.assertTrue(back["ready"])
+        self.assertTrue(self.home.profile()["ssi"])
+        restarted = planner.say(self.home, sid, "start over", None, self.lab)
+        self.assertEqual(restarted["step"], "markets")
+
+    def test_household_answers_skip_the_benefits_question(self):
+        self.home.set_profile(ssdi=True)
+        sid, replies = self.talk("both", "careful", "25", "yes", "practice")
+        self.assertTrue(replies[-1]["ready"])
+        self.assertIn("SSDI", replies[-1]["reply"])
+
+    def test_ai_readings_are_checked_and_pointed_out(self):
+        ai = FakeAI('{"risk": "balanced"}')
+        sid, replies = self.talk("both", "somewhere around the middle of the road I suppose", ai=ai, mode="auto")
+        self.assertIn("balanced", replies[1]["reply"])  # rules read "middle" directly
+        ai.reply = '{"risk": "reckless"}'
+        sid, replies = self.talk("both", "hmm whatever you think", ai=ai, mode="auto")
+        self.assertIn("did not catch", replies[1]["reply"])  # invalid AI value is ignored
+        ai.reply = '{"risk": "careful"}'
+        sid, replies = self.talk("both", "hmm whatever you think", "25", "yes", "practice", "none", ai=ai, mode="auto")
+        self.assertIn("local AI understood that as careful", replies[1]["reply"])
+        self.assertIn("The local AI helped read your answer about risk", replies[-1]["reply"])
+
+    def test_ai_answers_are_labelled_and_ai_off_uses_facts(self):
+        ai = FakeAI("Costs are the main reason.")
+        _, replies = self.talk("why do bots lose money?", ai=ai, mode="auto")
+        self.assertIn("came from the local AI, fake-model, and can be wrong", replies[0]["reply"])
+        self.assertIn("never promise", ai.calls[-1][0])
+        _, replies = self.talk("explain the fees")
+        self.assertIn("Kalshi's fee", replies[0]["reply"])
+
+    def test_local_ai_refuses_remote_hosts(self):
+        with self.assertRaises(ValueError):
+            planner.LocalAI(host="https://example.com")
+
+
+class BriefingTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.state = Path(self.folder.name) / "recorder"
+        self.database = Path(self.folder.name) / "lab.sqlite3"
+        self.sent = []
+
+    def run_pass(self, record, hour=1):
+        when = datetime(2026, 12, 10, hour, 0, tzinfo=timezone.utc)
+        previous = recorder.read_status(self.state)
+        status = recorder.record_once(self.database, self.state, record=record,
+                                      disk_free=lambda p: 10 ** 12, notifier=self.sent.append)
+        return status, previous, when
+
+    def test_failure_alert_once_then_recovery(self):
+        def broken(db):
+            raise RuntimeError("Network unavailable.")
+        briefing.save_settings(self.state, True, 23 if datetime.now().astimezone().hour < 23 else 0)
+        for _ in range(4):
+            self.run_pass(broken)
+        alerts = [m for m in self.sent if "Recorder problem" in m]
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("Network unavailable", alerts[0])
+        self.run_pass(lambda db: "ok")
+        self.assertIn("The background recorder is working again.", self.sent)
+
+    def test_notifications_can_be_turned_off(self):
+        briefing.save_settings(self.state, False)
+
+        def broken(db):
+            raise RuntimeError("down")
+        for _ in range(3):
+            self.run_pass(broken)
+        self.assertEqual(self.sent, [])
+
+    def test_loss_limit_alert_and_daily_briefing(self):
+        lab = Lab(str(self.database))
+        agent = lab.create("Careful test", "crypto", "25", max_loss_pct="1")
+        lab.set_status(agent, "running")
+        info = {"installed": True, "paused": False, "status": {}}
+        status, previous = {}, {}
+        early = datetime(2026, 12, 10, 1, 0, tzinfo=timezone.utc).astimezone().replace(hour=1)
+        briefing.save_settings(self.state, True, 9)
+        self.assertEqual(briefing.after_run(self.state, status, previous, lab, info,
+                                            notifier=self.sent.append, now=early), [])
+        for frame in fixture_frames():
+            lab.step(frame)
+        later = early.replace(hour=10)
+        sent = briefing.after_run(self.state, dict(status), status, lab, info, notifier=self.sent.append, now=later)
+        self.assertTrue(any("reached its loss limit" in m for m in sent), sent)
+        self.assertTrue(any("background recorder is on" in m.lower() for m in sent), sent)
+        self.assertIn("briefing for", (self.state / "briefing.txt").read_text())
+        lab.close()
+
+    def test_briefing_text_is_plain(self):
+        lab = Lab(":memory:")
+        lab.create_comparison("25", source="fixture", strategy="fairvalue")
+        text = briefing.briefing_text(lab.agents(), {"installed": False}, self.state)
+        self.assertIn("recorder is off", text)
+        self.assertIn("No live agents yet", text)
+        self.assertIn("Nothing needs your attention.", text)
+        lab.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
