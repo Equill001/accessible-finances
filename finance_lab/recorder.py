@@ -16,6 +16,7 @@ import fcntl
 import json
 import os
 import plistlib
+import resource
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -111,8 +112,11 @@ def record_once(database, state=STATE, *, record=None, disk_free=None, notifier=
         status["recorded"] = int(previous.get("recorded", 0)) + 1
     if notifier is not None:
         _notify(database, state, status, previous, notifier)
+    usage = resource.getrusage(resource.RUSAGE_SELF)  # this whole pass: start-up, network wait excluded
+    status["cpu_seconds"] = round(usage.ru_utime + usage.ru_stime, 3)
     _write_json(state / "status.json", status)
-    _log(state, {"time": status["last_attempt"], "outcome": outcome, "message": message})
+    _log(state, {"time": status["last_attempt"], "outcome": outcome, "message": message,
+                 "cpu_seconds": status["cpu_seconds"]})
     return status
 
 

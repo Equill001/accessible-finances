@@ -45,7 +45,9 @@ func runSmokeTest(_ controller: FinanceWindow) {
     guard lab.item(withTitle: "Talk with the Planner…")?.keyEquivalent == "t",
           NSApp.mainMenu?.item(withTitle: "Household")?.submenu?.item(withTitle: "Household Budget and Benefits…") != nil,
           NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Briefing") != nil,
-          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Connect to Accessibility Core…") != nil
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Connect to Accessibility Core…") != nil,
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Judge the Experiment")?.keyEquivalent == "j",
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Running Costs…") != nil
     else { fail("Planner, Household, Briefing or Core menu item missing.") }
 
     /// Planner and Household windows: labelled controls, a real conversation step, a summary.

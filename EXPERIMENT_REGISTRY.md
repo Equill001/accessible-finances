@@ -42,6 +42,19 @@ here would justify a longer, repeated run. It would not justify real money.
 - Fills assume the displayed depth is available.
 - Gaps while the Mac sleeps reduce the number of observations.
 
+**Note added 2026-12-10, before any live data was collected.** This note states how the
+criteria are computed, without changing them. They are checked by `lab.py judge`, or Command-J in the app.
+- Criterion 1 counts electricity as a cost. Electricity is the measured computer time per recording,
+  at 10 watts and the owner's price per kilowatt-hour, plus, if the owner sets it, the power of
+  keeping the Mac awake only for the lab. Each agent is charged the full amount.
+- Criterion 2 compares the fair-value prediction agent with the random prediction control in the
+  same comparison. Both pay the same electricity, so it is left out of that comparison.
+- For criterion 4, the halves split the collection period at its midpoint in time. Each half's
+  result is the agent's gain over holding cash during that half, with half the electricity charged.
+  Both halves must be positive.
+- The verdict is "supported" only if all four hold. It is "not supported" once there are 30 or more
+  trades and any criterion fails. Otherwise it is "not enough data yet".
+
 **Status.** Registered. Not started.
 
 ## E0. Momentum on synthetic practice data (2026-12-10)

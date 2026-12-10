@@ -323,6 +323,8 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("Open Experiment…", #selector(openExperiment), "o", cmd),
             ("Replay a Recording…", #selector(replayRecording), "", cmd),
             ("Export Results…", #selector(exportResults), "e", cmd),
+            ("Judge the Experiment", #selector(judgeExperiment), "j", cmd),
+            ("Running Costs…", #selector(runningCosts), "", cmd),
             ("-", nil, "", cmd),
             ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
             ("Check Accessibility Core", #selector(checkCore), "", cmd),
@@ -924,6 +926,65 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     }
 
     @objc func disconnectCore() { perform(["core", "disconnect"]) }
+
+    /// Read the registered verdict aloud-ready: full text in a sheet, with a Speak button.
+    @objc func judgeExperiment() {
+        guard window.attachedSheet == nil else { return }
+        let judged = source == "fixture" || source == "replay" ? source : "live"
+        lab.run(["judge", "--source", judged]) { result in
+            switch result {
+            case .success(let reply):
+                let text = reply["text"] as? String ?? ""
+                let alert = NSAlert()
+                alert.messageText = "Experiment Judge"
+                alert.informativeText = text
+                alert.addButton(withTitle: "Close")
+                alert.addButton(withTitle: "Speak Verdict")
+                ArchiveAppearance.styleSheet(alert.window)
+                self.announce(text.components(separatedBy: "\n").first(where: { $0.hasPrefix("Verdict") })
+                              ?? text.components(separatedBy: "\n").first ?? "")
+                alert.beginSheetModal(for: self.window) { response in
+                    if response == .alertSecondButtonReturn { self.speech.speak(text) }
+                }
+            case .failure(let error):
+                self.announce("Could not judge the experiment. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc func runningCosts() {
+        guard window.attachedSheet == nil else { return }
+        lab.run(["costs"]) { result in
+            guard case .success(let reply) = result else { return }
+            let price = PanelKit.field(reply["price_per_kwh"] as? String ?? "0.18",
+                                       label: "Electricity price, dollars per kilowatt-hour")
+            let awake = PanelKit.checkbox("I keep this Mac awake only for the lab", on: (reply["awake_watts"] as? String ?? "0") != "0")
+            let watts = PanelKit.field((reply["awake_watts"] as? String).flatMap { $0 == "0" ? nil : $0 } ?? "12",
+                                       label: "Mac power while awake and idle, in watts")
+            let alert = NSAlert()
+            alert.messageText = "Running Costs"
+            alert.informativeText = "The judge subtracts electricity from every agent, so you can tell whether it "
+                + "earns more than it costs to run, like a crypto miner. Your electricity bill shows the price per "
+                + "kilowatt-hour. A Mac Studio uses roughly 10 to 15 watts when awake and idle; only count it if the "
+                + "Mac stays on just for the lab."
+            alert.accessoryView = PanelKit.form([("Electricity price, dollars per kilowatt-hour", price), ("", awake),
+                                                 ("Mac power while awake and idle, in watts", watts)])
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            ArchiveAppearance.styleSheet(alert.window)
+            alert.window.initialFirstResponder = price
+            alert.beginSheetModal(for: self.window) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                self.lab.run(["costs", "--price-per-kwh", price.stringValue,
+                              "--awake-watts", awake.state == .on ? watts.stringValue : "0"]) { saved in
+                    switch saved {
+                    case .success(let data): self.announce(data["text"] as? String ?? "Saved.")
+                    case .failure(let error): self.announce(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
 
     @objc func openPlanner() { planner.show() }
     @objc func openHousehold() { household.show() }

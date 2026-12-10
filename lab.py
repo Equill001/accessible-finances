@@ -13,7 +13,7 @@ import time
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from finance_lab import briefing, household, planner, recorder
+from finance_lab import briefing, household, judge, planner, recorder
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -185,6 +185,8 @@ def parse_args():
     parser.add_argument("--database", type=Path, default=DEFAULT_DB, help="SQLite experiment file")
     parser.add_argument("--json", action="store_true", help="structured output for automation")
     parser.add_argument("--recorder-state", type=Path, default=recorder.STATE, help=argparse.SUPPRESS)
+    parser.add_argument("--costs", type=Path, help=argparse.SUPPRESS,
+                        default=Path(os.environ.get("ACCESSIBLE_FINANCES_COSTS", judge.COSTS_FILE)))
     parser.add_argument("--household", type=Path, help="household (budget and benefits) database",
                         default=Path(os.environ.get("ACCESSIBLE_FINANCES_HOUSEHOLD", household.DEFAULT_PATH)))
     parser.add_argument("--core-state", type=Path, help=argparse.SUPPRESS,
@@ -231,6 +233,12 @@ def parse_args():
     rec.add_argument("--allow-spot", action="store_true", help="authorize the Coinbase public feed")
     rec.add_argument("--allow-prediction", action="store_true", help="authorize the Kalshi public feed")
     subs.add_parser("briefing", help="plain spoken summary of the recorder and live agents")
+    verdict = subs.add_parser("judge", help="judge the fair-value experiment against its registered rules")
+    verdict.add_argument("--source", choices=list(SOURCES), default="live")
+    costs = subs.add_parser("costs", help="electricity price and power used for running-cost estimates")
+    costs.add_argument("--price-per-kwh", help="dollars per kilowatt-hour, from your electricity bill")
+    costs.add_argument("--busy-watts", help="extra watts while the lab computes (default 10)")
+    costs.add_argument("--awake-watts", help="watts for keeping the Mac awake only for the lab (default 0)")
     plan = subs.add_parser("planner", help="plain-language conversation that sets up one agent with informed consent")
     plan.add_argument("action", choices=["start", "say", "accept", "show"])
     plan.add_argument("--id", type=int, help="conversation number from planner start")
@@ -281,6 +289,8 @@ def perform(lab, args):
         return {"message": f"Paused {count} running agents in this experiment.{note}"}
     if args.command == "tick":
         return tick(lab, args)
+    if args.command == "judge":
+        return judge.judge(lab, args.source, recorder_state=args.recorder_state, costs=judge.load_costs(args.costs))
     if args.command == "briefing":
         info = recorder.describe(state=args.recorder_state)
         return {"text": briefing.briefing_text(lab.agents(), info, args.recorder_state)}
@@ -423,6 +433,14 @@ def main():
             result = run_core(args)
         elif args.command == "recorder":
             result = run_recorder(args)
+        elif args.command == "costs":
+            changes = {"price_per_kwh": args.price_per_kwh, "busy_watts": args.busy_watts,
+                       "awake_watts": args.awake_watts}
+            if any(v is not None for v in changes.values()):
+                text = judge.save_costs(args.costs, **changes)
+            else:
+                text = judge.costs_text(judge.load_costs(args.costs))
+            result = {"text": text, **judge.load_costs(args.costs)}
         elif args.command == "planner":
             result = run_planner(args)
         elif args.command == "household":

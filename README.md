@@ -38,6 +38,8 @@ The window uses white bold text on black and follows the interface size shared w
 - New Experiment: Option-Command-N.
 - Open Experiment: Command-O.
 - Export Results: Command-E.
+- Judge the Experiment: Command-J. Gives the verdict on the rules written before the experiment began.
+- Running Costs: your electricity price, and whether the Mac stays awake only for the lab.
 - Background Recorder: Command-B. This shows the recorder's status, with buttons to turn it on, pause, resume or turn off.
 - Connect to Accessibility Core: paste the token from Core → Connect Accessible Finances.
 - Replay a Recording, Check Accessibility Core and Connect to Accessibility Core have no shortcut.
@@ -72,6 +74,22 @@ Without the app:
 /usr/bin/python3 lab.py recorder pause
 /usr/bin/python3 lab.py recorder uninstall
 ```
+
+## Judging the experiment, with electricity counted
+
+Press Command-J. The judge checks the fair-value comparison against the four rules in
+[EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md):
+- beat holding cash after all costs, including electricity;
+- beat the coin-flip control;
+- make at least 30 trades;
+- beat cash in both halves of the collection.
+
+The verdict is supported, not supported, or not enough data yet. Choose Speak Verdict to hear the whole result.
+
+Electricity is estimated from the computer time each recording takes, which the background recorder
+measures, at your price per kilowatt-hour. Set the price in Experiment → Running Costs; it starts at
+18 cents, roughly the US average. If the Mac stays awake only for the lab, say so there, and that
+power is charged too. The judge then answers the miner question: did the agent earn more than it cost to run?
 
 ## Talk with the Planner
 
