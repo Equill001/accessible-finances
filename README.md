@@ -46,9 +46,11 @@ The window uses white bold text on black and follows the interface size shared w
 
 ### Your first experiment
 
-1. Press Shift-Command-N, keep $25 or type another amount, and choose Start Comparison.
+1. Press Shift-Command-N. Keep the Fair value strategy and $25, or choose others, then choose Start Comparison.
 2. Press Shift-Command-R to run the practice series.
-3. Press Command-2 and read the Agents area. Compare each trading group with the two benchmarks: holding cash and holding Bitcoin.
+3. Press Command-2 and read the Agents area. It starts with a plain summary. For each agent it says what it gained or lost after costs, whether it beat holding cash and the random no-skill control, and whether there were enough trades to tell skill from luck.
+
+To run the real experiment, press Command-8 for live prices, start a fair-value comparison, then turn on the background recorder with Command-B. The hypothesis and how it will be judged are written in [EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md).
 
 The practice data is synthetic and says nothing about real markets. Live public prices (Command-8) contact Coinbase and Kalshi without an account or key. The app asks your permission once each session before the first contact.
 
@@ -81,3 +83,7 @@ Everything the app does is also available without the app. Use this if the app w
 - Start with [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md). The engineering rules are in [CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md), and the full vision is in [MASTER_PROJECT_CHARTER.md](MASTER_PROJECT_CHARTER.md).
 - Run the Python tests with `/usr/bin/python3 -m unittest discover -s tests -v`.
 - Run the Mac app smoke test with `mac/test.sh`.
+
+## License
+
+Accessible Finances is free software under the GNU General Public License, version 3 ([LICENSE](LICENSE)). Anyone may use, study, change and share it. Changed versions that are shared must also be GPL-3.0, with their source code. The Mac appearance files in `mac/` come from Accessibility Core under the MIT license, and that notice is kept in [mac/LICENSE-MIT-Accessibility-Core.txt](mac/LICENSE-MIT-Accessibility-Core.txt).

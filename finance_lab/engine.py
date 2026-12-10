@@ -1,6 +1,9 @@
 """Deterministic USD paper wallets. Market adapters cannot execute transactions."""
 import csv
+import hashlib
 import json
+import math
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -21,11 +24,28 @@ COHORTS = {
     "cash": ((), ()),
     "passive": (("spot",), ("spot",)),
 }
-STRATEGIES = ("momentum", "cash", "passive")
+STRATEGIES = ("momentum", "fairvalue", "random", "cash", "passive")
 SOURCES = ("fixture", "live", "replay")
 RECORDED = ("live", "replay")  # real observations, subject to freshness limits
 MAX_QUOTE_AGE = 120  # seconds
-ENGINE_VERSION = "paper-v1"
+ENGINE_VERSION = "paper-v2"  # v2: Kalshi's published taker fee formula for prediction contracts
+HISTORY_LIMIT = 240
+HISTORY_SECONDS = 6 * 3600
+MIN_RETURNS = 10
+FAIR_MARGIN = 0.02     # extra edge required beyond fees before acting on the fair-value estimate
+MIN_BUY_SECONDS = 900  # no new contract purchases in the last 15 minutes before close
+RANDOM_RATE = 0.15     # chance per observation that the no-skill control trades
+# Planned groups for a fair-value comparison: three cross-market agents, two no-skill controls
+# that pay the same costs, and the two benchmarks.
+FAIR_PLAN = (
+    ("Fair value: prediction trades", "prediction-informed", "fairvalue"),
+    ("Fair value: Bitcoin trades", "crypto-informed", "fairvalue"),
+    ("Fair value: both markets", "hybrid", "fairvalue"),
+    ("Random prediction trades (no-skill control)", "prediction", "random"),
+    ("Random Bitcoin trades (no-skill control)", "crypto", "random"),
+    ("Holding cash (benchmark)", "cash", "cash"),
+    ("Holding Bitcoin (benchmark)", "passive", "passive"),
+)
 
 
 def number(value):
@@ -81,6 +101,8 @@ def validate(frame):
         if frame["spot"]["symbol"] != "BTC-USD":
             raise ValueError("Unsupported spot instrument.")
         event = frame["prediction"]
+        if "strike" in event and number(event["strike"]) <= 0:
+            raise ValueError("A contract strike must be a positive price.")
         if number(event["ask"]) > 1 or instant(event["closes_at"]) <= when:
             raise ValueError("YES quotes must belong to an open contract and be at most one dollar.")
         settlements = frame.get("settlements", [])
@@ -95,15 +117,102 @@ def validate(frame):
         raise ValueError("Incomplete market frame.") from None
 
 
-def cash_rule(current, previous, executable):
+def strike_of(quote):
+    """Strike of an "above the strike" YES contract, from the frame or its ticker (…-T48749.99)."""
+    if quote.get("strike") is not None:
+        return str(quote["strike"])
+    found = re.search(r"-T(\d+(?:\.\d+)?)$", quote["symbol"])
+    return found.group(1) if found else None
+
+
+def volatility(history):
+    """Per-square-root-second volatility from timestamped mids; None if history is too short."""
+    returns = []
+    for (t0, p0), (t1, p1) in zip(history, history[1:]):
+        dt = (instant(t1) - instant(t0)).total_seconds()
+        if dt > 0 and float(p0) > 0 and float(p1) > 0:
+            returns.append(math.log(float(p1) / float(p0)) ** 2 / dt)
+    if len(returns) < MIN_RETURNS:
+        return None
+    variance = sum(returns) / len(returns)
+    return math.sqrt(variance) if variance > 0 else None
+
+
+def fair_probability(spot, strike, sigma, seconds):
+    """Chance the price ends above the strike, assuming no drift (a deliberately simple model)."""
+    if seconds <= 0 or sigma <= 0 or spot <= 0 or strike <= 0:
+        return None
+    spread = sigma * math.sqrt(seconds)
+    d2 = (math.log(spot / strike) - spread * spread / 2) / spread
+    return 0.5 * (1 + math.erf(d2 / math.sqrt(2)))
+
+
+def kalshi_fee_per_contract(price):
+    return 0.07 * price * (1 - price)
+
+
+def cash_rule(current, previous, executable, context=None):
     return {}
 
 
-def passive_rule(current, previous, executable):
+def passive_rule(current, previous, executable, context=None):
     return {"spot": "buy"}
 
 
-def momentum_rule(current, previous, executable):
+def random_rule(current, previous, executable, context):
+    """No-skill control: a reproducible coin flip per market per observation, same costs as everyone."""
+    actions = {}
+    for market in executable:
+        if market not in current:
+            continue
+        digest = hashlib.sha256(f"{context['seed']}|{context['time']}|{market}".encode()).hexdigest()
+        if int(digest[:8], 16) / 2 ** 32 < RANDOM_RATE:
+            actions[market] = "sell" if current[market]["symbol"] in context["held"] else "buy"
+    return actions
+
+
+def fairvalue_rule(current, previous, executable, context):
+    """Cross-market hypothesis: compare Kalshi's YES price with a volatility-based estimate.
+
+    Prediction trades buy YES when the estimate exceeds the ask by more than the fee plus a
+    margin, and sell when the bid exceeds the estimate by the same amount. Bitcoin trades read
+    the gap the other way: a contract priced above the no-drift estimate is taken as the
+    prediction market expecting a rise. Both are hypotheses under test, not known edges.
+    """
+    notes = context["notes"]
+    spot, event = current.get("spot"), current.get("prediction")
+    if not spot or not event or event.get("strike") is None:
+        notes["reason"] = "Needs both markets and a contract with a known strike."
+        return {}
+    sigma = volatility(context["history"])
+    if sigma is None:
+        notes["reason"] = "Not enough Bitcoin price history yet to estimate volatility."
+        return {}
+    seconds = (instant(event["closes_at"]) - instant(context["time"])).total_seconds()
+    fair = fair_probability(float(spot["mid"]), float(event["strike"]), sigma, seconds)
+    if fair is None:
+        notes["reason"] = "Could not estimate a fair chance for this contract."
+        return {}
+    bid, ask = float(event["bid"]), float(event["ask"])
+    notes.update(fair=round(fair, 4), bid=bid, ask=ask, minutes_left=round(seconds / 60, 1),
+                 volatility_per_hour=round(sigma * 60, 6))
+    actions = {}
+    if "prediction" in executable:
+        held = event["symbol"] in context["held"]
+        if not held and seconds >= MIN_BUY_SECONDS and fair - ask > kalshi_fee_per_contract(ask) + FAIR_MARGIN:
+            actions["prediction"] = "buy"
+        elif held and bid - fair > kalshi_fee_per_contract(bid) + FAIR_MARGIN:
+            actions["prediction"] = "sell"
+    if "spot" in executable:
+        gap = (bid + ask) / 2 - fair
+        if gap > FAIR_MARGIN + 0.01:
+            actions["spot"] = "buy"
+        elif gap < -(FAIR_MARGIN + 0.01):
+            actions["spot"] = "sell"
+    return actions
+
+
+def momentum_rule(current, previous, executable, context=None):
     """One vote per observable market; a missing comparable observation means wait."""
     if not current or current.keys() != previous.keys():
         return {}
@@ -120,7 +229,8 @@ def momentum_rule(current, previous, executable):
 
 
 # Strategy functions receive only projected observations and permitted market names.
-RULES = {"momentum": momentum_rule, "cash": cash_rule, "passive": passive_rule}
+RULES = {"momentum": momentum_rule, "fairvalue": fairvalue_rule, "random": random_rule,
+         "cash": cash_rule, "passive": passive_rule}
 
 
 def wallet(capital):
@@ -129,7 +239,7 @@ def wallet(capital):
         "first_frame": None, "last_frame": None, "frames": 0, "fills": 0,
         "fees": "0", "spread_cost": "0", "slippage_cost": "0", "operating_cost": "0",
         "realized": "0", "peak": plain(capital), "drawdown_pct": "0",
-        "first_target_frame": None,
+        "first_target_frame": None, "history": [],
     }
 
 
@@ -181,9 +291,20 @@ def mark(w, frame):
         pos["value"] = plain(D(pos["quantity"]) * D(pos["bid"]))
 
 
-def fee(price, quantity, market):
-    rate = D("0.006") if market == "spot" else D("0.02")
-    return (price * quantity * rate).quantize(CENT, rounding=ROUND_UP)
+def fee(price, quantity, market, engine=ENGINE_VERSION):
+    """Trading fee, rounded up to a cent. Old agents keep the fee model they were created with.
+
+    Spot: 0.6% of notional (Coinbase's entry-tier taker rate). Prediction, paper-v2: Kalshi's
+    published general taker formula, 0.07 x contracts x price x (1 - price). paper-v1 used a
+    flat 2% of notional, which undercharged near even odds.
+    """
+    if market == "spot":
+        raw = price * quantity * D("0.006")
+    elif engine == "paper-v1":
+        raw = price * quantity * D("0.02")
+    else:
+        raw = D("0.07") * quantity * price * (1 - price)
+    return raw.quantize(CENT, rounding=ROUND_UP)
 
 
 def attempt_fill(w, cfg, frame, market, intent, markets):
@@ -214,14 +335,14 @@ def attempt_fill(w, cfg, frame, market, intent, markets):
         used = sum((D(p["basis"]) for p in w["positions"].values() if p["market"] == market), D(0))
         allocation = D(cfg["initial"]) * D(cfg["exposure_pct"]) / 100 / len(markets)
         budget = min(D(w["cash"]), allocation - used)
-        rate = D("0.006") if market == "spot" else D("0.02")
+        engine = cfg.get("engine", "paper-v1")
         # Search lot counts because the venue-style fee rounds up to a cent.
-        high = int(max(D(0), min(depth, budget / (price * (1 + rate)))) / unit)
+        high = int(max(D(0), min(depth, budget / price)) / unit)
         low = 0
         while low < high:
             lots = (low + high + 1) // 2
             size = lots * unit
-            if size * price + fee(price, size, market) <= budget:
+            if size * price + fee(price, size, market, engine) <= budget:
                 low = lots
             else:
                 high = lots - 1
@@ -231,7 +352,7 @@ def attempt_fill(w, cfg, frame, market, intent, markets):
             return "rejection", "No authorized position to sell.", {}
         quantity = min(depth, D(pos["quantity"])).quantize(unit, rounding=ROUND_DOWN)
     gross = quantity * price
-    charge = fee(price, quantity, market)
+    charge = fee(price, quantity, market, cfg.get("engine", "paper-v1"))
     if quantity <= 0 or (market == "spot" and gross < 1):
         return "rejection", "Budget or liquidity below the minimum order.", {}
     if not buy and gross <= charge:
@@ -317,11 +438,17 @@ class Lab:
             return self._create(name, cohort, capital, strategy, source, "", "paused",
                                 exposure_pct, max_loss_pct, target, cost_per_frame)
 
-    def create_comparison(self, capital, source="fixture"):
+    def create_comparison(self, capital, source="fixture", strategy="momentum"):
+        if strategy == "momentum":
+            plan = [(cohort, cohort, "momentum") for cohort in COHORTS]
+        elif strategy == "fairvalue":
+            plan = FAIR_PLAN
+        else:
+            raise ValueError("Comparisons use the momentum or fairvalue strategy.")
         comparison = str(uuid.uuid4())
         with self._transaction():
-            return [self._create(cohort, cohort, capital, "momentum", source,
-                                 comparison, "running", None, 100, 10, 0) for cohort in COHORTS]
+            return [self._create(name, cohort, capital, rule, source, comparison, "running", None, 100, 10, 0)
+                    for name, cohort, rule in plan]
 
     def _create(self, name, cohort, capital, strategy, source, comparison, status,
                 exposure_pct, max_loss_pct, target, cost_per_frame):
@@ -333,6 +460,8 @@ class Lab:
             strategy = cohort
         if strategy == "passive" and "spot" not in COHORTS[cohort][1]:
             raise ValueError("Passive ownership requires permission for the spot market.")
+        if strategy == "fairvalue" and COHORTS[cohort][0] != BOTH:
+            raise ValueError("The fair-value strategy reads both markets. Choose a group informed by both.")
         capital, loss, target, cost = map(number, (capital, max_loss_pct, target, cost_per_frame))
         default_exposure = 100 if strategy == "passive" else 50
         exposure = number(default_exposure if exposure_pct is None else exposure_pct)
@@ -419,6 +548,13 @@ class Lab:
         w["operating_cost"] = plain(D(w["operating_cost"]) + D(cfg["cost_per_frame"]))
         initial = D(cfg["initial"])
         floor = initial * (1 - D(cfg["max_loss_pct"]) / 100)
+        if "spot" in readable:
+            mid = plain((D(frame["spot"]["bid"]) + D(frame["spot"]["ask"])) / 2)
+            cutoff = instant(ts).timestamp() - HISTORY_SECONDS
+            history = [h for h in w.get("history", []) if instant(h[0]).timestamp() >= cutoff]
+            w["history"] = (history + [[ts, mid]])[-HISTORY_LIMIT:]
+        else:
+            w.setdefault("history", [])
         for detail, data in settle(w, frame):
             self._record(agent_id, ts, "settlement", detail, data)
         mark(w, frame)
@@ -445,9 +581,17 @@ class Lab:
             w["previous"] = {}
             self._record(agent_id, ts, "lifecycle", "Loss threshold reached. Agent paused with holdings retained.", {})
         else:
-            current = {m: {"mid": plain((D(frame[m]["bid"]) + D(frame[m]["ask"])) / 2),
-                           "symbol": frame[m]["symbol"]} for m in readable}
-            actions = RULES[agent["strategy"]](current, w["previous"], executable)
+            current = {}
+            for m in readable:
+                q = frame[m]
+                current[m] = {"mid": plain((D(q["bid"]) + D(q["ask"])) / 2), "symbol": q["symbol"],
+                              "bid": str(q["bid"]), "ask": str(q["ask"])}
+                if m == "prediction":
+                    current[m].update(closes_at=q["closes_at"], strike=strike_of(q))
+            notes = {}
+            context = {"history": w["history"], "time": ts, "seed": agent_id, "notes": notes,
+                       "held": set(w["positions"])}
+            actions = RULES[agent["strategy"]](current, w["previous"], executable, context)
             for market, side in actions.items():
                 if market not in executable or side not in ("buy", "sell"):
                     raise ValueError("Strategy requested an unauthorized action.")
@@ -456,7 +600,8 @@ class Lab:
                     w["pending"][market] = {"side": side, "symbol": symbol, "at": ts}
             w["previous"] = current
             detail = "Queued for the next observation." if w["pending"] else "Hold."
-            self._record(agent_id, ts, "decision", detail, {"visible": current, "orders": w["pending"]})
+            self._record(agent_id, ts, "decision", detail,
+                         {"visible": current, "orders": w["pending"], "notes": notes})
         self._record(agent_id, ts, "valuation", "Paper portfolio marked at bid.", balance(w, initial))
         self.db.execute("UPDATE agents SET status=?,wallet=? WHERE id=?", (status, json.dumps(w), agent_id))
 

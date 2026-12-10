@@ -94,7 +94,7 @@ def fixture_frames():
                            "rules": "Synthetic demonstration contract. It does not exist on any exchange.",
                            "bid": _cents(yes_bid), "ask": _cents(yes_ask),
                            "bid_size": str(rng.randint(20, 400)), "ask_size": str(rng.randint(20, 400)),
-                           "observed_at": stamp, "closes_at": _iso(closes)},
+                           "observed_at": stamp, "closes_at": _iso(closes), "strike": str(listed_strike)},
         }
         if settlements:
             frame["settlements"] = settlements
@@ -169,7 +169,10 @@ def choose_contract(markets, now):
         return None
     closes, _, ticker, m, bid, ask, bid_size, ask_size = min(candidates, key=lambda c: c[:3])
     subtitle = m.get("yes_sub_title") or m.get("subtitle") or ""
-    return {"symbol": ticker, "title": f"{m.get('title', ticker)} {subtitle}".strip(),
+    extra = {}
+    if m.get("strike_type") == "greater" and isinstance(m.get("floor_strike"), (int, float)) and m["floor_strike"] > 0:
+        extra["strike"] = plain(Decimal(str(m["floor_strike"])))
+    return {**extra, "symbol": ticker, "title": f"{m.get('title', ticker)} {subtitle}".strip(),
             "rules": m.get("rules_primary", ""), "bid": plain(bid), "ask": plain(ask),
             "bid_size": plain(bid_size), "ask_size": plain(ask_size), "closes_at": _iso(closes)}
 

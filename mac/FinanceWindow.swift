@@ -613,23 +613,30 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         }
         guard window.attachedSheet == nil else { return }
         let capital = field("25", label: "Starting dollars per agent")
+        let kind = NSPopUpButton(frame: .zero, pullsDown: false)
+        kind.addItems(withTitles: ["Fair value: compare Kalshi prices with Bitcoin's movements",
+                                   "Momentum: buy after a rise, sell after a fall"])
+        kind.setAccessibilityLabel("Strategy")
         let alert = NSAlert()
         alert.messageText = "Start a matched comparison"
-        alert.informativeText = "Seven agents start with the same pretend money: five trading groups and two "
-            + "benchmarks, holding cash and holding Bitcoin. Comparing them shows whether trading beat simply waiting."
-        alert.accessoryView = form([("Starting dollars per agent", capital)])
+        alert.informativeText = "Seven agents start with the same pretend money. Fair value runs three "
+            + "cross-market agents, two random no-skill controls and two benchmarks: holding cash and holding Bitcoin. "
+            + "Momentum runs five trading groups and the two benchmarks. Comparing them shows whether trading beat "
+            + "luck and simply waiting."
+        alert.accessoryView = form([("Strategy", kind), ("Starting dollars per agent", capital)])
         alert.addButton(withTitle: "Start Comparison")
         alert.addButton(withTitle: "Cancel")
         ArchiveAppearance.styleSheet(alert.window)
-        alert.window.initialFirstResponder = capital
+        alert.window.initialFirstResponder = kind
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            self.beginComparison(capital: capital.stringValue)
+            self.beginComparison(capital: capital.stringValue,
+                                 strategy: kind.indexOfSelectedItem == 1 ? "momentum" : "fairvalue")
         }
     }
 
-    func beginComparison(capital: String) {
-        perform(["compare", "--source", source, "--capital", capital])
+    func beginComparison(capital: String, strategy: String = "fairvalue") {
+        perform(["compare", "--source", source, "--capital", capital, "--strategy", strategy])
     }
 
     @objc func agentControls() {

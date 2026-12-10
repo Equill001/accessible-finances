@@ -94,11 +94,60 @@ def account_text(a):
     return "\n".join(lines)
 
 
+def duration_text(first, last):
+    if not first or not last:
+        return "no observations yet"
+    minutes = int((instant(last) - instant(first)).total_seconds() // 60)
+    if minutes < 120:
+        return f"{minutes} minutes"
+    return f"{minutes / 60:.1f} hours"
+
+
+def summary_text(accounts):
+    """One plain paragraph per agent: net result, costs, benchmarks, and whether it can be judged yet."""
+    paragraphs = []
+    for a in accounts:
+        if a["cohort"] == "cash":
+            continue
+        peers = [b for b in accounts if b["comparison"] and b["comparison"] == a["comparison"]]
+        pnl = Decimal(a["pnl"])
+        costs = Decimal(a["fees"]) + Decimal(a["spread_cost"]) + Decimal(a["slippage_cost"])
+        trades = "1 trade" if a["fills"] == 1 else f"{a['fills']} trades"
+        if pnl:
+            result = (f"{'gained' if pnl > 0 else 'lost'} {money(abs(pnl))} "
+                      f"({percent(abs(Decimal(a['return_pct'])))}) after")
+        else:
+            result = "broke even after"
+        text = (f"{a['name']} {result} {money(costs)} in fees and price gaps, "
+                f"over {duration_text(a['first_frame'], a['last_frame'])} and {trades}.")
+        cash = next((b for b in peers if b["cohort"] == "cash"), None)
+        if cash and a is not cash:
+            gap = Decimal(a["equity"]) - Decimal(cash["equity"])
+            text += (f" That is {money(abs(gap))} {'more' if gap > 0 else 'less'} than holding cash." if gap
+                     else " That is the same as holding cash.")
+        if a["strategy"] not in ("cash", "passive", "random"):
+            market = "spot" if a["cohort"] in ("crypto", "crypto-informed") else "prediction"
+            control = next((b for b in peers if b["strategy"] == "random"
+                            and (b["cohort"] == "crypto") == (market == "spot")), None)
+            if control:
+                gap = Decimal(a["equity"]) - Decimal(control["equity"])
+                text += f" The random no-skill control in the same market {'did worse' if gap > 0 else 'did better' if gap < 0 else 'did the same'}."
+            if a["fills"] < 30:
+                text += " Too few trades to tell skill from luck. About 30 or more are needed."
+        paragraphs.append(text)
+    if not paragraphs:
+        return ""
+    return "Summary. Simulated money only.\n" + "\n".join(paragraphs)
+
+
 def render_status(lab, source):
     data = snapshot(lab, source)
     data["market_text"] = market_text(data)
-    data["report_text"] = "\n\n".join(account_text(a) for a in data["agents"]) or (
-        "No simulated agents in this source. Create one agent or start a matched comparison.")
+    details = "\n\n".join(account_text(a) for a in data["agents"])
+    summary = summary_text(data["agents"])
+    data["summary_text"] = summary
+    data["report_text"] = ("\n\n".join(part for part in (summary, details) if part) or
+                           "No simulated agents in this source. Create one agent or start a matched comparison.")
     return data
 
 
@@ -145,6 +194,9 @@ def parse_args():
         cmd.add_argument("--source", choices=choices, default="fixture")
         if name in ("create", "compare"):
             cmd.add_argument("--capital", default="25", help="simulated starting dollars per agent")
+        if name == "compare":
+            cmd.add_argument("--strategy", choices=["momentum", "fairvalue"], default="momentum",
+                             help="momentum: seven groups; fairvalue: cross-market agents, random controls, benchmarks")
         if name == "create":
             cmd.add_argument("--name", required=True)
             cmd.add_argument("--cohort", choices=GROUPS, default="crypto")
@@ -189,7 +241,7 @@ def perform(lab, args):
             return {"message": f"Created and started agent {agent}, {name}.", "id": agent}
         return {"message": f"Created paused agent {agent}, {name}.", "id": agent}
     if args.command == "compare":
-        ids = lab.create_comparison(args.capital, source=args.source)
+        ids = lab.create_comparison(args.capital, source=args.source, strategy=args.strategy)
         return {"message": f"Started {len(ids)} matched simulated agents.", "ids": ids}
     if args.command == "control":
         lab.set_status(args.id, args.state)

@@ -11,5 +11,5 @@ The same rules are in [CLAUDE.md](CLAUDE.md) for Claude Code. Keep the two in st
 - Standalone first: Accessibility Core is optional and discovered, never required. Do not edit Core or Archive repositories without separate permission.
 - Python standard library only, compatible with `/usr/bin/python3` 3.9. Ask before adding dependencies.
 - Before calling work verified, run `/usr/bin/python3 -m unittest discover -s tests -v`.
-- Third-party code in `third_party/research/` is reference only (git-ignored). Cody Hurst's work is GPL-3.0: reuse ideas with attribution, and copy code only after the license decision in the handoff.
+- Third-party code in `third_party/research/` is reference only (git-ignored). The project is GPL-3.0, so Cody Hurst's GPL-3.0 code may be reused. Record any reuse, with attribution, in THIRD_PARTY_RESEARCH.md.
 - At each milestone, update DEVELOPMENT_HANDOFF.md: what changed, what was tested, what remains, decisions, input needed, and resume commands.

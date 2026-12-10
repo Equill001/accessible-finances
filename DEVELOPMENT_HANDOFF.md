@@ -40,8 +40,14 @@ whether they increase the user's independent control and give honest, cost-inclu
 | Optional Accessibility Core discovery (read-only, fails closed) | Working (Codex) | `finance_lab/core.py` |
 | **Accessible Mac app** (AppKit, VoiceOver labels, shortcuts for every command, announcements, shared Archive/Core size, Personal Voice speech, live-price consent each session, timed live recording while open, experiments, export, replay, Core check) | **New**. Smoke test passes; on-screen VoiceOver walk-through still pending | `mac/` |
 | CLI additions: `tick --count`, `create --max-loss-pct --start` | New | `lab.py` |
+| **Fair-value cross-market strategy** (driftless lognormal fair chance from recorded Bitcoin volatility vs Kalshi YES price; reasoning saved in each decision record) | **New** | `engine.fairvalue_rule` |
+| **Random no-skill control** (reproducible coin flip, same costs) | **New** | `engine.random_rule` |
+| **`compare --strategy fairvalue`**: 3 fair-value agents, 2 random controls, cash and Bitcoin benchmarks. The app's Start Comparison now defaults to it | **New** | `engine.FAIR_PLAN`, `mac/` |
+| **Engine `paper-v2`**: Kalshi's published taker fee formula. Older agents keep `paper-v1` fees | **New** | `engine.fee` |
+| **Plain-language summary** at the top of the Agents area: net result, costs, comparison with cash and the random control, and a warning when there are too few trades | **New** | `lab.summary_text` |
+| License: GPL-3.0 | **New** | `LICENSE` |
 | **Background recorder**: launch agent `org.accessible-finances.recorder` running `recorder run-once` every 60–3,600 s. It has a pause file, a 500 MB free-disk floor, an exclusive lock, a status file and a rotated log, and copies its own engine so it never needs the Documents folder. Pause All also pauses it. App window on Command-B | **New**. `run-once` verified with real feeds; install and remove tested with a fake launchctl only, **not yet installed on this Mac** | `finance_lab/recorder.py` |
-| Tests: 47 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
+| Tests: 60 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
 
 ## First results (synthetic data, not evidence)
 
@@ -54,8 +60,9 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 
 1. **VoiceOver walk-through of the Mac app by the project director.** Report any control that
    is hard to find, hear or understand. The app has not yet been checked on screen.
-2. **Turn on the recorder for a first real data collection** (Command-B in the app). After a few
-   days, export the experiment and check for gaps, failures and settlement records.
+2. **Start experiment E1** ([EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md)). Choose live prices
+   (Command-8), start a fair-value comparison (Shift-Command-N), then turn on the recorder (Command-B).
+   After a few days, export and evaluate it against the pre-registered criteria.
 3. **Statistical controls** before reading any result: random-entry null, split-half sign check,
    cost sensitivity. Adapt the *methods* from Cody Hurst's Strategy Lab (see the license note
    below).
@@ -85,9 +92,10 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 
 ## Needs the project director's input
 
-- **License.** Cody Hurst's code is GPL-3.0. Copying any of it requires Accessible Finances
-  to be GPL-3.0. Accessibility Core is MIT. Until this is decided, only his *ideas and methods*
-  are reused, with attribution, and none of his code.
+- License: **decided 2026-12-10, GPL-3.0** (`LICENSE`). Cody Hurst's GPL-3.0 code may now be
+  reused with attribution in THIRD_PARTY_RESEARCH.md. The MIT notice for files copied from Core is kept.
+- Real money: the director wants to try small real amounts **only if** the paper experiment shows
+  net value. That needs a separate security, legal and research review before any code is written.
 - Feedback from a VoiceOver walk-through of the Mac app.
 
 ## Resume commands
