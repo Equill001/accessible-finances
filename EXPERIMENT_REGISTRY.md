@@ -44,6 +44,10 @@ here would justify a longer, repeated run. It would not justify real money.
 
 **Status.** Registered. Not started.
 
+Note, 2026-12-10, before data collection: `lab.py evaluate` (and `evaluation.txt` in every export)
+applies the four criteria above exactly as written. It also reports a random-entry null, cost
+doubling and data gaps as context. These extra numbers do not change the support rule.
+
 ## E0. Momentum on synthetic practice data (2026-12-10)
 
 This is a demonstration only, not evidence. On the 48-frame synthetic series, every momentum

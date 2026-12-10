@@ -589,7 +589,7 @@ class Lab:
                 if m == "prediction":
                     current[m].update(closes_at=q["closes_at"], strike=strike_of(q))
             notes = {}
-            context = {"history": w["history"], "time": ts, "seed": agent_id, "notes": notes,
+            context = {"history": w["history"], "time": ts, "seed": cfg.get("seed", agent_id), "notes": notes,
                        "held": set(w["positions"])}
             actions = RULES[agent["strategy"]](current, w["previous"], executable, context)
             for market, side in actions.items():

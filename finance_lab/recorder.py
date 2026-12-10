@@ -189,7 +189,17 @@ def uninstall(*, state=STATE, agents=AGENTS, launchctl=_launchctl):
     return "Background recorder removed. Recorded observations are kept."
 
 
-def describe(*, state=STATE, agents=AGENTS):
+def _stalled(status, interval, now=None):
+    """True when the last attempt is older than three intervals (at least ten minutes)."""
+    try:
+        last = datetime.fromisoformat(status["last_attempt"].replace("Z", "+00:00"))
+        allowed = max(600, 3 * int(interval))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return ((now or datetime.now(timezone.utc)) - last).total_seconds() > allowed
+
+
+def describe(*, state=STATE, agents=AGENTS, now=None):
     target = Path(agents) / f"{LABEL}.plist"
     installed = target.exists()
     settings = {}
@@ -218,5 +228,9 @@ def describe(*, state=STATE, agents=AGENTS):
         lines.append(f"Last recorded {status['last_success']}. {status.get('recorded', 0)} observations recorded in total.")
     if status.get("consecutive_failures"):
         lines.append(f"{status['consecutive_failures']} attempts in a row have failed.")
-    return {"installed": installed, "paused": paused, "database": database,
+    stalled = installed and not paused and _stalled(status, settings.get("StartInterval"), now)
+    if stalled:
+        lines.append("Warning: no attempt has run recently. The Mac may have been asleep, or macOS stopped "
+                     "the recorder. Turning it off and on again usually fixes this.")
+    return {"installed": installed, "paused": paused, "stalled": stalled, "database": database,
             "interval": settings.get("StartInterval"), "status": status, "text": " ".join(lines)}

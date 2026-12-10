@@ -40,8 +40,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_lab("control", "8", "terminated")["message"], "Agent 8 is terminated.")
         self.assertIn("error", self.run_lab("control", "8", "running", ok=False))
         export = Path(self.folder.name) / "export"
-        self.assertEqual(len(self.run_lab("export", str(export))["files"]), 4)
+        self.assertEqual(len(self.run_lab("export", str(export))["files"]), 5)
         self.assertIn("simulated research results", (export / "report.txt").read_text())
+        self.assertIn("Practice data is synthetic", (export / "evaluation.txt").read_text())
+
+    def test_evaluate_command_reports_plainly(self):
+        self.run_lab("compare", "--strategy", "fairvalue")
+        self.run_lab("tick", "--count", "48")
+        report = self.run_lab("evaluate", "--source", "fixture", "--controls", "2")
+        self.assertEqual(len(report["results"]), 3)
+        self.assertIn("not supported", report["text"])
+        self.assertIn("error", self.run_lab("evaluate", "--controls", "999", ok=False))
 
     def test_batch_practice_and_started_agent_with_loss_limit(self):
         reply = self.run_lab("create", "--name", "Careful", "--cohort", "crypto", "--max-loss-pct", "5", "--start")

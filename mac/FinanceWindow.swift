@@ -778,7 +778,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             let target = folder.appendingPathComponent("\(self.experimentName) results \(self.stamp())")
             self.perform(["export", target.path]) { result in
                 switch result {
-                case .success: self.announce("Exported four files to the folder \(target.lastPathComponent).")
+                case .success: self.announce("Exported five files, including a plain evaluation, to the folder \(target.lastPathComponent).")
                 case .failure(let error): self.announce("Export failed. \(error.localizedDescription)")
                 }
             }

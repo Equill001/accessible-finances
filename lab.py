@@ -13,6 +13,7 @@ import sys
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from finance_lab import recorder
+from finance_lab.evaluate import CONTROL_COHORT, DEFAULT_CONTROLS, evaluate
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -126,9 +127,10 @@ def summary_text(accounts):
             text += (f" That is {money(abs(gap))} {'more' if gap > 0 else 'less'} than holding cash." if gap
                      else " That is the same as holding cash.")
         if a["strategy"] not in ("cash", "passive", "random"):
-            market = "spot" if a["cohort"] in ("crypto", "crypto-informed") else "prediction"
+            # Same pairing as the evaluation: a random control that trades the same markets.
+            control_cohort = CONTROL_COHORT.get(a["cohort"])
             control = next((b for b in peers if b["strategy"] == "random"
-                            and (b["cohort"] == "crypto") == (market == "spot")), None)
+                            and b["cohort"] == control_cohort), None)
             if control:
                 gap = Decimal(a["equity"]) - Decimal(control["equity"])
                 text += f" The random no-skill control in the same market {'did worse' if gap > 0 else 'did better' if gap < 0 else 'did the same'}."
@@ -218,6 +220,13 @@ def parse_args():
     replay = subs.add_parser("replay", help="run a retrospective comparison on an authorized local recording in a new experiment")
     replay.add_argument("file", type=Path)
     replay.add_argument("--capital", default="25")
+    replay.add_argument("--strategy", choices=["momentum", "fairvalue"], default="fairvalue",
+                        help="comparison to replay; fairvalue matches experiment E1")
+    evaluation = subs.add_parser("evaluate", help="check a comparison against the pre-registered criteria")
+    evaluation.add_argument("--source", choices=list(SOURCES), default="live")
+    evaluation.add_argument("--comparison", help="comparison identifier; default is the most recent")
+    evaluation.add_argument("--controls", type=int, default=DEFAULT_CONTROLS,
+                            help="random no-skill runs on the same prices, 0 to 200")
     rec = subs.add_parser("recorder", help="background recorder of live prices (macOS launch agent)")
     rec.add_argument("action", choices=["status", "install", "uninstall", "pause", "resume", "run-once"])
     rec.add_argument("--interval", type=int, default=60, help="seconds between recordings, 60 to 3600")
@@ -260,14 +269,25 @@ def perform(lab, args):
         lines = [f"{r['timestamp']} · Agent {r['agent_id']} · {r['kind']}. {r['detail']}\n"
                  + json.dumps(r["data"], ensure_ascii=False, sort_keys=True) for r in rows]
         return {"records": rows, "text": "\n\n".join(lines) or "No records in this selection."}
+    if args.command == "evaluate":
+        return evaluate(lab, args.source, args.comparison, args.controls)
     if args.command == "export":
         files = lab.export(args.directory)
+        # A plain-language check of each comparison against the pre-registered criteria, so the
+        # app's Export Results gives the evaluation without any Terminal use.
+        path = Path(args.directory) / "evaluation.txt"
+        with path.open("x", encoding="utf-8") as handle:
+            sections = [evaluate(lab, source, controls=10)["text"] for source in SOURCES
+                        if any(a["source"] == source and a["comparison"] for a in lab.agents())]
+            handle.write("Accessible Finances — evaluation against pre-registered criteria\n\n"
+                         + ("\n\n".join(sections) or "No matched comparison to evaluate.") + "\n")
+        files.append(str(path))
         return {"message": f"Exported {len(files)} files to {args.directory}.", "files": [str(f) for f in files]}
     if args.command == "replay":
         frames = list(replay_frames(args.file))
         if not frames:
             raise ValueError("Recording contains no observations.")
-        lab.create_comparison(args.capital, source="replay")
+        lab.create_comparison(args.capital, source="replay", strategy=args.strategy)
         for frame in frames:
             lab.step(frame)
         return render_status(lab, "replay")

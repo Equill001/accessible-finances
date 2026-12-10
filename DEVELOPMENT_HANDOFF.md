@@ -49,6 +49,36 @@ whether they increase the user's independent control and give honest, cost-inclu
 | **Background recorder**: launch agent `org.accessible-finances.recorder` running `recorder run-once` every 60–3,600 s. It has a pause file, a 500 MB free-disk floor, an exclusive lock, a status file and a rotated log, and copies its own engine so it never needs the Documents folder. Pause All also pauses it. App window on Command-B | **New**. `run-once` verified with real feeds; install and remove tested with a fake launchctl only, **not yet installed on this Mac** | `finance_lab/recorder.py` |
 | Tests: 60 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
 
+## Audit and additions, 2026-12-10 (branch `claude/audit-evaluation`)
+
+A second Claude Code session (cloud thread, Opus 5.5) audited the code and added:
+
+- **Evaluation against E1's pre-registered criteria** (`finance_lab/evaluate.py`, `lab.py evaluate`).
+  For each strategy agent it checks: above cash, above the matching random control, at least 30
+  trades, same sign in both halves. It also runs a **random-entry null** (by default 20 random
+  agents with different seeds on the same recorded frames and costs), reports a **cost-doubling
+  sensitivity**, counts **data gaps** over five minutes, and tallies the agent's **reasons for
+  waiting**. It never changes the experiment.
+- **Export Results now writes `evaluation.txt`** as a fifth file (10 random controls), so the app
+  gives the evaluation without Terminal. The app's export announcement now says five files.
+- **`replay --strategy`**, defaulting to `fairvalue`, so recordings can be replayed for E1.
+  Before this, replay always used momentum.
+- **Agent seed in config**: `engine` uses `config["seed"]` when present (else the agent id) for the
+  random rule. Existing agents are unchanged.
+- **Recorder stall warning**: `recorder status` warns when no attempt ran for three intervals
+  (at least ten minutes) while installed and not paused.
+- **Summary pairing fix**: the plain summary compared the both-markets agent with the prediction
+  random control. It now uses the same pairing as the evaluation, and that agent has no control.
+- **Simulation-only guard tests** (`tests/test_safety.py`): fail if code gains order endpoints,
+  credential names, authorization headers, write requests, or market URLs other than the two
+  public read-only feeds.
+- Tests: 69 passing on Python 3.9 and 3.13 (Linux). The Swift change is one announcement string
+  and was **not compiled** in this session; run `mac/test.sh` on the Mac to confirm.
+
+Audit notes with no code change: fee formula, lognormal fair-chance formula, volatility units,
+settlement, loss floor and stale-quote rules all read correctly. Live feeds could not be reached
+from the audit environment, so live parsing was not re-checked against today's Kalshi format.
+
 ## First results (synthetic data, not evidence)
 
 On the synthetic series with $25 per agent, momentum lost money in every cohort that traded.
@@ -63,9 +93,10 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 2. **Start experiment E1** ([EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md)). Choose live prices
    (Command-8), start a fair-value comparison (Shift-Command-N), then turn on the recorder (Command-B).
    After a few days, export and evaluate it against the pre-registered criteria.
-3. **Statistical controls** before reading any result: random-entry null, split-half sign check,
-   cost sensitivity. Adapt the *methods* from Cody Hurst's Strategy Lab (see the license note
-   below).
+3. **Statistical controls**: random-entry null, split-half sign check and cost sensitivity are now
+   in `evaluate`. Still to add: block-permutation tests across several strategies, and noise
+   injection (methods from Cody Hurst's Strategy Lab, see the license note below).
+3b. **App button for Evaluate** (the evaluation is reachable through Export today).
 4. More strategies, including human-described hypotheses turned into rules (charter section 13).
 5. Accessibility Core adapter beyond discovery (shared model and speech settings).
 6. Personal finance, benefits (SSI, SSDI, ABLE), and other assets: charter phases 2 and later.
@@ -113,6 +144,7 @@ open "$HOME/Library/Application Support/Accessible Finances/Build/Accessible Fin
 /usr/bin/python3 lab.py tick --source live --allow-spot --allow-prediction
 /usr/bin/python3 lab.py pause-all
 /usr/bin/python3 lab.py recorder status
+/usr/bin/python3 lab.py evaluate --source live
 ```
 
 The default experiment file is `~/Library/Application Support/Accessible Finances/Experiments/First experiment.sqlite3`.

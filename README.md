@@ -36,7 +36,7 @@ The window uses white bold text on black and follows the interface size shared w
 **Experiment menu**
 - New Experiment: Option-Command-N.
 - Open Experiment: Command-O.
-- Export Results: Command-E.
+- Export Results: Command-E. The export includes evaluation.txt, a plain check of each strategy against the pre-registered tests.
 - Background Recorder: Command-B. This shows the recorder's status, with buttons to turn it on, pause, resume or turn off.
 - Replay a Recording, and Check Accessibility Core, have no shortcut.
 
@@ -74,6 +74,7 @@ Everything the app does is also available without the app. Use this if the app w
 
 ```bash
 /usr/bin/python3 lab.py status
+/usr/bin/python3 lab.py evaluate --source live
 /usr/bin/python3 lab.py pause-all
 /usr/bin/python3 lab.py --help
 ```
