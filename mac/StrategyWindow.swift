@@ -47,7 +47,6 @@ final class StrategyWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         name.placeholderString = "For example: cheap contracts"
         risk.addItems(withTitles: ["Careful", "Balanced", "Adventurous"])
         risk.setAccessibilityLabel("Risk level")
-        risk.font = .boldSystemFont(ofSize: CGFloat(ArchiveAppearance.points()))
         let scroll = PanelKit.readingArea(results, label: "How the lab reads your strategy, and test results")
         PanelKit.setText("Nothing read yet.", in: results)
         _ = PanelKit.install([note, NSTextField(labelWithString: "Your strategy:"), words,
@@ -105,6 +104,8 @@ final class StrategyWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc func readBack() {
+        // Leaving the box also sends this action; an empty box is not a request to read.
+        guard !busy, !text.isEmpty else { updateControls(); return }
         feedback.stringValue = "Reading…"
         let asked = text
         run("read") { data in
@@ -118,6 +119,7 @@ final class StrategyWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
 
     @objc func testIt() {
+        guard !busy, !text.isEmpty else { return }
         feedback.stringValue = "Testing. This can take a minute…"
         PanelKit.announce("Testing.", in: window)
         let asked = text
