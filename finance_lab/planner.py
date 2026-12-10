@@ -18,6 +18,7 @@ import urllib.request
 from finance_lab.household import money, parse_spoken_amount
 
 STEPS = ("markets", "risk", "capital", "loss", "source", "benefits")
+# Reviewed and kept by the project director on 2026-12-10.
 RISK = {  # loss limit percent, share of money at work at once
     "careful": (Decimal(10), Decimal(25)),
     "balanced": (Decimal(25), Decimal(50)),
