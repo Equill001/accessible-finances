@@ -26,6 +26,8 @@ DEFAULT_COSTS = {
 FALLBACK_CPU_SECONDS = Decimal("1.0")  # per observation, until the recorder has measured some
 MIN_TRADES = 30
 CENT = Decimal("0.01")
+REFERENCE_SPREAD = Decimal("0.5")  # typical swing of one contract's result, in dollars, near even odds
+MIN_CLOSED_FOR_ESTIMATE = 5
 
 
 def _money(value, signed=False):
@@ -34,7 +36,8 @@ def _money(value, signed=False):
     size = abs(value)
     if size < 1 and size:
         cents = size * 100
-        text = f"{cents:.1f} cents" if cents < 10 else f"{cents:.0f} cents"
+        text = ("less than a tenth of a cent" if cents < Decimal("0.05")
+                else f"{cents:.1f} cents" if cents < 10 else f"{cents:.0f} cents")
     else:
         text = f"${size:,.2f}"
     return ("minus " if signed and value < 0 else "") + text
@@ -134,6 +137,62 @@ def _equity_at(lab, agent_id, moment):
     return Decimal(json.loads(row[0])["equity"]) if row else None
 
 
+def closed_trades(lab, agent_id):
+    """Result per contract of each closed prediction position: bought, then sold or settled."""
+    open_positions, results = {}, []
+    for kind, raw in lab.db.execute("""SELECT kind, data FROM records WHERE agent_id=? AND kind IN ('fill','settlement')
+                                       ORDER BY id""", (agent_id,)):
+        data = json.loads(raw)
+        if kind == "fill" and data.get("market") != "prediction":
+            continue
+        symbol = data["symbol"]
+        if kind == "fill" and data["side"] == "buy":
+            open_positions[symbol] = (Decimal(data["quantity"]), Decimal(data["gross"]) + Decimal(data["fee"]))
+            continue
+        if symbol not in open_positions:
+            continue
+        quantity, basis = open_positions.pop(symbol)
+        proceeds = (Decimal(data["payout"]) if kind == "settlement"
+                    else Decimal(data["gross"]) - Decimal(data["fee"]))
+        if quantity:
+            results.append((proceeds - basis) / quantity)
+    return results
+
+
+def trades_needed(edge, spread=REFERENCE_SPREAD):
+    """Closed trades needed for an average edge to sit two standard errors from zero."""
+    edge = abs(Decimal(edge))
+    if not edge:
+        return None
+    return int(((2 * spread / edge) ** 2).to_integral_value(rounding="ROUND_CEILING"))
+
+
+def precision(results):
+    """Plain summary of how far the agent is from telling skill from luck. Information only."""
+    n = len(results)
+    reference = "; ".join(f"a {cents}-cent edge per contract, about {trades_needed(Decimal(cents) / 100):,}"
+                          for cents in (1, 2, 5))
+    text = (f"Precision, for information only; the verdict rules are unchanged. A contract's result swings by "
+            f"about 50 cents, so telling an edge from luck takes about this many closed trades: {reference}.")
+    plural = "closed trade" if n == 1 else "closed trades"
+    info = {"closed_trades": n}
+    if n >= MIN_CLOSED_FOR_ESTIMATE:
+        mean = sum(results) / n
+        variance = sum((r - mean) ** 2 for r in results) / (n - 1)
+        spread = variance.sqrt() if variance > 0 else Decimal(0)
+        error = spread / Decimal(n).sqrt() if spread else Decimal(0)
+        z = mean / error if error else Decimal(0)
+        needed = trades_needed(mean, spread) if spread and mean else None
+        text += (f" So far {n} {plural}, averaging {mean * 100:+.1f} cents per contract, "
+                 f"{abs(z):.1f} standard errors {'above' if mean >= 0 else 'below'} zero.")
+        if needed:
+            text += f" At this average and spread, about {needed:,} closed trades would be needed to be confident."
+        info.update(mean=str(mean), spread=str(spread), z=str(z), needed=needed)
+    else:
+        text += f" So far {n} {plural}, too few to estimate the agent's own spread."
+    return text, info
+
+
 def find_comparison(agents, source):
     groups = {}
     for a in agents:
@@ -229,6 +288,19 @@ def judge(lab, source="live", *, recorder_state=None, costs=None):
                  f"{_money(gross, True)} before electricity and {_money(gross - bill, True)} after it. "
                  + ("It earned more than it cost to run." if gross - bill > 0
                     else "It did not earn more than it cost to run."))
+    precision_text, precision_info = precision(closed_trades(lab, fv["id"]))
+    lines.append(precision_text)
+    from finance_lab import shadow
+    check = shadow.report(lab, source, [fv["id"]])
+    if check["orders"]:
+        gap = Decimal(check["gap_total"])
+        lines.append(f"Shadow check of this agent's {check['orders']} "
+                     f"{'trade' if check['orders'] == 1 else 'trades'}: paper prices were "
+                     + (f"worse than the prices it saw by {_money(gap)}, so its paper result is probably pessimistic."
+                        if gap > 0 else
+                        f"better than the prices it saw by {_money(gap)}, so a real result could be worse by about that."
+                        if gap < 0 else "the same as the prices it saw.")
+                     + " Use Shadow Order Check for details.")
     others = [a for a in group if a["strategy"] == "fairvalue" and a is not fv]
     if others:
         lines.append("Other fair-value agents, for information only: " + " ".join(
@@ -239,4 +311,5 @@ def judge(lab, source="live", *, recorder_state=None, costs=None):
             "over_cash": rounded(over_cash), "over_control": rounded(over_control),
             "halves": [rounded(h) for h in halves] if halves else None,
             "electricity": rounded(bill), "kwh": str(power["kwh"]), "cpu_seconds": str(cpu),
+            "precision": precision_info,
             "text": "\n".join(lines)}

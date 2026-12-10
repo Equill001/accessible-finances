@@ -13,7 +13,7 @@ import time
 
 # The Mac bundle launches this trusted entry point with Python isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from finance_lab import briefing, household, judge, planner, recorder
+from finance_lab import briefing, household, judge, planner, recorder, shadow
 from finance_lab.engine import Lab
 from finance_lab.markets import fixture_frames, live_frame, replay_frames
 
@@ -225,6 +225,8 @@ def parse_args():
     replay = subs.add_parser("replay", help="run a retrospective comparison on an authorized local recording in a new experiment")
     replay.add_argument("file", type=Path)
     replay.add_argument("--capital", default="25")
+    replay.add_argument("--strategy", choices=["momentum", "fairvalue"], default="momentum",
+                        help="fairvalue re-runs experiment E1 on the recording")
     rec = subs.add_parser("recorder", help="background recorder of live prices (macOS launch agent)")
     rec.add_argument("action", choices=["status", "install", "uninstall", "pause", "resume", "run-once",
                                         "notify-on", "notify-off"])
@@ -235,6 +237,8 @@ def parse_args():
     subs.add_parser("briefing", help="plain spoken summary of the recorder and live agents")
     verdict = subs.add_parser("judge", help="judge the fair-value experiment against its registered rules")
     verdict.add_argument("--source", choices=list(SOURCES), default="live")
+    shade = subs.add_parser("shadow", help="rebuild the orders a real bot would have sent and check paper fills")
+    shade.add_argument("--source", choices=list(SOURCES), default="live")
     costs = subs.add_parser("costs", help="electricity price and power used for running-cost estimates")
     costs.add_argument("--price-per-kwh", help="dollars per kilowatt-hour, from your electricity bill")
     costs.add_argument("--busy-watts", help="extra watts while the lab computes (default 10)")
@@ -291,6 +295,8 @@ def perform(lab, args):
         return tick(lab, args)
     if args.command == "judge":
         return judge.judge(lab, args.source, recorder_state=args.recorder_state, costs=judge.load_costs(args.costs))
+    if args.command == "shadow":
+        return shadow.report(lab, args.source)
     if args.command == "briefing":
         info = recorder.describe(state=args.recorder_state)
         return {"text": briefing.briefing_text(lab.agents(), info, args.recorder_state)}
@@ -308,7 +314,7 @@ def perform(lab, args):
         frames = list(replay_frames(args.file))
         if not frames:
             raise ValueError("Recording contains no observations.")
-        lab.create_comparison(args.capital, source="replay")
+        lab.create_comparison(args.capital, source="replay", strategy=args.strategy)
         for frame in frames:
             lab.step(frame)
         return render_status(lab, "replay")

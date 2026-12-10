@@ -40,6 +40,7 @@ The window uses white bold text on black and follows the interface size shared w
 - Export Results: Command-E.
 - Judge the Experiment: Command-J. Gives the verdict on the rules written before the experiment began.
 - Running Costs: your electricity price, and whether the Mac stays awake only for the lab.
+- Shadow Order Check: Shift-Command-J. Shows the orders a real bot would have sent. It sends nothing.
 - Background Recorder: Command-B. This shows the recorder's status, with buttons to turn it on, pause, resume or turn off.
 - Connect to Accessibility Core: paste the token from Core → Connect Accessible Finances.
 - Replay a Recording, Check Accessibility Core and Connect to Accessibility Core have no shortcut.
@@ -90,6 +91,29 @@ Electricity is estimated from the computer time each recording takes, which the 
 measures, at your price per kilowatt-hour. Set the price in Experiment → Running Costs; it starts at
 18 cents, roughly the US average. If the Mac stays awake only for the lab, say so there, and that
 power is charged too. The judge then answers the miner question: did the agent earn more than it cost to run?
+
+## Shadow orders and replication
+
+Press Shift-Command-J for the shadow order check. For every simulated trade, it rebuilds the exact
+order a real bot would have sent at the moment it decided. It then checks three things:
+- whether enough quantity was on offer;
+- whether the quote was fresh;
+- whether paper trading assumed a better or worse price than the one the agent saw.
+
+Nothing is ever sent; the project has no order code.
+
+Anyone can check results from an export:
+
+```
+python3 lab.py replay frames.jsonl --strategy fairvalue
+```
+
+```
+python3 lab.py judge --source replay
+```
+
+The staged research plan, from paper money to any real money, is in
+[RESEARCH_PROTOCOL.md](RESEARCH_PROTOCOL.md).
 
 ## Talk with the Planner
 

@@ -324,6 +324,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("Replay a Recording…", #selector(replayRecording), "", cmd),
             ("Export Results…", #selector(exportResults), "e", cmd),
             ("Judge the Experiment", #selector(judgeExperiment), "j", cmd),
+            ("Shadow Order Check", #selector(shadowCheck), "j", [.command, .shift]),
             ("Running Costs…", #selector(runningCosts), "", cmd),
             ("-", nil, "", cmd),
             ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
@@ -929,25 +930,35 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
 
     /// Read the registered verdict aloud-ready: full text in a sheet, with a Speak button.
     @objc func judgeExperiment() {
+        presentReport("judge", title: "Experiment Judge", speakTitle: "Speak Verdict", lead: "Verdict")
+    }
+
+    /// Orders a real bot would have sent, and whether paper fills were realistic. Never sends anything.
+    @objc func shadowCheck() {
+        presentReport("shadow", title: "Shadow Order Check", speakTitle: "Speak Report", lead: "Shadow check")
+    }
+
+    /// Run a report command for the current source; announce its key line and show the full text in a sheet.
+    private func presentReport(_ command: String, title: String, speakTitle: String, lead: String) {
         guard window.attachedSheet == nil else { return }
         let judged = source == "fixture" || source == "replay" ? source : "live"
-        lab.run(["judge", "--source", judged]) { result in
+        lab.run([command, "--source", judged]) { result in
             switch result {
             case .success(let reply):
                 let text = reply["text"] as? String ?? ""
                 let alert = NSAlert()
-                alert.messageText = "Experiment Judge"
+                alert.messageText = title
                 alert.informativeText = text
                 alert.addButton(withTitle: "Close")
-                alert.addButton(withTitle: "Speak Verdict")
+                alert.addButton(withTitle: speakTitle)
                 ArchiveAppearance.styleSheet(alert.window)
-                self.announce(text.components(separatedBy: "\n").first(where: { $0.hasPrefix("Verdict") })
+                self.announce(text.components(separatedBy: "\n").first(where: { $0.hasPrefix(lead) })
                               ?? text.components(separatedBy: "\n").first ?? "")
                 alert.beginSheetModal(for: self.window) { response in
                     if response == .alertSecondButtonReturn { self.speech.speak(text) }
                 }
             case .failure(let error):
-                self.announce("Could not judge the experiment. \(error.localizedDescription)")
+                self.announce("Could not run \(title). \(error.localizedDescription)")
             }
         }
     }

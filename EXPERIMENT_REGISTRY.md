@@ -55,6 +55,16 @@ criteria are computed, without changing them. They are checked by `lab.py judge`
 - The verdict is "supported" only if all four hold. It is "not supported" once there are 30 or more
   trades and any criterion fails. Otherwise it is "not enough data yet".
 
+**Second note added 2026-12-10, before any live data was collected.** The judge also reports two
+things for information only. Neither changes the verdict.
+- A precision line: the number of closed trades, the average result per contract, its standard error,
+  and the number of trades needed to tell an edge from luck.
+- A shadow order check of the agent's trades (`lab.py shadow`): displayed depth, quote freshness,
+  and the gap between the price seen and the price paper trading assumed.
+
+`lab.py replay --strategy fairvalue` re-runs this experiment on an exported frames.jsonl, for
+replication. The staged plan beyond E1 is in [RESEARCH_PROTOCOL.md](RESEARCH_PROTOCOL.md).
+
 **Status.** Registered. Not started.
 
 ## E0. Momentum on synthetic practice data (2026-12-10)
