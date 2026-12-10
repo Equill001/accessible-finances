@@ -1,0 +1,67 @@
+import AppKit
+
+/// Drives the real window with a disposable experiment file. Build with `mac/test.sh`.
+func runSmokeTest(_ controller: FinanceWindow) {
+    func fail(_ message: String) -> Never {
+        fputs("Smoke test failed: \(message)\n", stderr)
+        exit(1)
+    }
+
+    func waitFor(_ label: String, _ condition: @escaping () -> Bool, then next: @escaping () -> Void) {
+        let deadline = Date().addingTimeInterval(30)
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+            if condition() {
+                timer.invalidate()
+                next()
+            } else if Date() >= deadline {
+                fail(label)
+            }
+        }
+    }
+
+    func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+
+    guard let content = controller.window.contentView else { fail("Window missing.") }
+    let buttons = descendants(content).compactMap { $0 as? NSButton }
+    guard buttons.count >= 8 else { fail("Expected eight action buttons, found \(buttons.count).") }
+    for button in buttons where (button.accessibilityLabel() ?? "").isEmpty {
+        fail("A button has no accessibility label: \(button.title)")
+    }
+    for area in [controller.market, controller.agents, controller.records] where (area.accessibilityLabel() ?? "").isEmpty {
+        fail("A reading area has no accessibility label.")
+    }
+    guard let lab = NSApp.mainMenu?.item(withTitle: "Lab")?.submenu else { fail("Lab menu missing.") }
+    for title in ["Record Next Observation", "Run Practice Series", "Pause All Agents", "New Agent…", "Agent Controls…"] {
+        guard let item = lab.item(withTitle: title), !item.keyEquivalent.isEmpty else {
+            fail("Lab command without a shortcut: \(title)")
+        }
+    }
+    guard lab.item(withTitle: "Pause All Agents")?.keyEquivalent == "." else { fail("Pause All must be Command-period.") }
+    guard NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Focused Area") != nil else {
+        fail("Speech menu missing.")
+    }
+
+    waitFor("Initial status never loaded.", { !controller.busy && controller.agents.string != "Loading…" }) {
+        controller.beginComparison(capital: "25")
+        waitFor("Comparison agents never appeared.", { !controller.busy && controller.lastAgents.count == 7 }) {
+            controller.runPracticeSeries()
+            waitFor("Practice series did not finish.", {
+                !controller.busy && controller.feedback.stringValue.contains("practice observations")
+                    && controller.agents.string.contains("Observation window")
+            }) {
+                controller.pauseAll()
+                waitFor("Pause All did not pause every agent.", {
+                    !controller.busy && controller.lastAgents.count == 7
+                        && controller.lastAgents.allSatisfy { ($0["status"] as? String) == "paused" }
+                }) {
+                  waitFor("Records area does not show the pause.", {
+                      controller.records.string.contains("Paused by pause-all")
+                  }) {
+                    print("Smoke test passed: window, labels, shortcuts, comparison, practice series and Pause All.")
+                    exit(0)
+                  }
+                }
+            }
+        }
+    }
+}

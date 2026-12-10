@@ -1,0 +1,9 @@
+#!/bin/bash
+# Build a test copy in a disposable folder and drive the real window. Does not touch your experiments.
+set -eu
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+sandbox="$(mktemp -d /tmp/finances-smoke.XXXXXX)"
+trap 'rm -rf "$sandbox"' EXIT
+ACCESSIBLE_FINANCES_BUILD_DIR="$sandbox" ACCESSIBLE_FINANCES_SMOKE_TEST=1 "$repo/mac/build.sh" >/dev/null
+ACCESSIBLE_FINANCES_SMOKE_TEST=1 ACCESSIBLE_FINANCES_DATABASE="$sandbox/smoke.sqlite3" \
+    "$sandbox/Accessible Finances.app/Contents/MacOS/AccessibleFinances"

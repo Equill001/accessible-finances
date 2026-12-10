@@ -38,7 +38,9 @@ whether they increase the user's independent control and give honest, cost-inclu
 | Seven matched cohorts (crypto, prediction, crypto-informed, prediction-informed, hybrid, cash, passive) | Working | `engine.COHORTS` |
 | CSV, JSONL and plain-text export that never overwrites | Working | `Lab.export` |
 | Optional Accessibility Core discovery (read-only, fails closed) | Working (Codex) | `finance_lab/core.py` |
-| Tests: 35, all passing on `/usr/bin/python3` 3.9.6 and Python 3.15 | New | `tests/` |
+| **Accessible Mac app** (AppKit, VoiceOver labels, shortcuts for every command, announcements, shared Archive/Core size, Personal Voice speech, live-price consent each session, timed live recording while open, experiments, export, replay, Core check) | **New**. Smoke test passes; on-screen VoiceOver walk-through still pending | `mac/` |
+| CLI additions: `tick --count`, `create --max-loss-pct --start` | New | `lab.py` |
+| Tests: 36 Python tests passing on `/usr/bin/python3` 3.9.6 and Python 3.15, plus `mac/test.sh` app smoke test | New | `tests/`, `mac/SmokeTest.swift` |
 
 ## First results (synthetic data, not evidence)
 
@@ -49,9 +51,8 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 
 ## Not implemented yet (in suggested order)
 
-1. **Accessible Mac app** (`mac/` is empty). Follow Accessibility Core's pattern (Swift AppKit
-   panel plus a bundled Python engine, Archive appearance, Command-key shortcuts, VoiceOver-first
-   text views). Call `lab.py --json` as the bridge.
+1. **VoiceOver walk-through of the Mac app by the project director.** Report any control that
+   is hard to find, hear or understand. The app has not yet been checked on screen.
 2. **Background recorder**: a launchd agent that runs `tick --source live` every minute,
    with a pause file, a log and a low-disk check.
 3. **Statistical controls** before reading any result: random-entry null, split-half sign check,
@@ -62,6 +63,12 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 6. Personal finance, benefits (SSI, SSDI, ABLE), and other assets: charter phases 2 and later.
 
 ## Decisions made this session
+
+- The Mac app follows Accessibility Core's pattern: Swift AppKit, `ArchiveAppearance` copied
+  from Core (MIT), speech adapted from Core, and the bundled `lab.py` run with
+  `/usr/bin/python3 -I -B`. All accounting stays in Python, and the app only displays and asks.
+- Pause All (Command-period) is never disabled. It also stops timed live recording.
+- Live recording in the app runs only while the app is open. A launchd recorder is still future work.
 
 - Kept Codex's architecture (Python standard library, SQLite, Decimal arithmetic). No new dependencies.
 - Live data needs **both** `--allow-spot` and `--allow-prediction`, because a frame pairs the two
@@ -76,7 +83,7 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 - **License.** Cody Hurst's code is GPL-3.0. Copying any of it requires Accessible Finances
   to be GPL-3.0. Accessibility Core is MIT. Until this is decided, only his *ideas and methods*
   are reused, with attribution, and none of his code.
-- Whether the Mac app should be the next milestone (recommended) or the background recorder.
+- Feedback from a VoiceOver walk-through of the Mac app.
 
 ## Resume commands
 
@@ -84,6 +91,9 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 cd "$HOME/Documents/Codex projects /Vibe coding - File Vault /accessible-finances"
 git switch claude/restore-market-data
 /usr/bin/python3 -m unittest discover -s tests -v
+mac/test.sh
+mac/build.sh
+open "$HOME/Library/Application Support/Accessible Finances/Build/Accessible Finances.app"
 /usr/bin/python3 lab.py compare --capital 25
 /usr/bin/python3 lab.py tick
 /usr/bin/python3 lab.py status

@@ -101,19 +101,32 @@ def render_status(lab, source):
     return data
 
 
+def remaining_fixture(lab):
+    last = lab.last_time("fixture")
+    return [f for f in fixture_frames() if last is None or instant(f["timestamp"]) > instant(last)]
+
+
 def tick(lab, args):
+    count = getattr(args, "count", 1)
+    if not 1 <= count <= 10000:
+        raise ValueError("Choose between 1 and 10,000 observations.")
     if args.source == "live":
+        if count != 1:
+            raise ValueError("Live prices are recorded one observation at a time.")
         frame = live_frame(allow_spot=args.allow_spot, allow_prediction=args.allow_prediction,
                            settle=lab.open_symbols("live"))
-    else:
-        last = lab.last_time("fixture")
-        frame = next((f for f in fixture_frames() if last is None or instant(f["timestamp"]) > instant(last)), None)
-        if frame is None:
-            return {"message": "Offline series complete. Review or export these results. Choose New Experiment to repeat.",
-                    "complete": True}
-    advanced = lab.step(frame)
-    return {"message": "Recorded one paired observation." if advanced else "This observation was already recorded.",
-            "complete": False}
+        advanced = lab.step(frame)
+        return {"message": "Recorded one live observation." if advanced else "This observation was already recorded.",
+                "complete": False}
+    pending = remaining_fixture(lab)
+    if not pending:
+        return {"message": "Practice series complete. Review or export these results. Choose New Experiment to repeat.",
+                "complete": True}
+    for frame in pending[:count]:
+        lab.step(frame)
+    done, left = min(count, len(pending)), len(pending) - min(count, len(pending))
+    noun = "observation" if done == 1 else "observations"
+    return {"message": f"Recorded {done} practice {noun}. {left} remain.", "complete": False, "remaining": left}
 
 
 def parse_args():
@@ -133,9 +146,12 @@ def parse_args():
         if name == "create":
             cmd.add_argument("--name", required=True)
             cmd.add_argument("--cohort", choices=GROUPS, default="crypto")
+            cmd.add_argument("--max-loss-pct", default="100", help="pause after losing this percent of the start")
+            cmd.add_argument("--start", action="store_true", help="start the agent immediately")
         if name == "tick":
             cmd.add_argument("--allow-spot", action="store_true", help="authorize spot feed and local recording")
             cmd.add_argument("--allow-prediction", action="store_true", help="authorize event feed and local recording")
+            cmd.add_argument("--count", type=int, default=1, help="practice observations to record (practice data only)")
     control = subs.add_parser("control", help="start, pause or terminate one agent")
     control.add_argument("id", type=int)
     control.add_argument("state", choices=["running", "paused", "terminated"])
@@ -160,7 +176,10 @@ def perform(lab, args):
         name = args.name.strip()
         if not name or len(name) > 100 or not name.isprintable():
             raise ValueError("Use a printable agent name between 1 and 100 characters.")
-        agent = lab.create(name, args.cohort, args.capital, source=args.source)
+        agent = lab.create(name, args.cohort, args.capital, source=args.source, max_loss_pct=args.max_loss_pct)
+        if args.start:
+            lab.set_status(agent, "running")
+            return {"message": f"Created and started agent {agent}, {name}.", "id": agent}
         return {"message": f"Created paused agent {agent}, {name}.", "id": agent}
     if args.command == "compare":
         ids = lab.create_comparison(args.capital, source=args.source)

@@ -21,6 +21,11 @@
   a spoken order review before any action; pre-registration and a machine-readable ledger of
   findings; random-entry and exposure-matched null controls.
 
+## Code reused from this ecosystem
+
+- `mac/ArchiveAppearance.h` and `.m` are copied from Accessibility Core (MIT), which adapted them
+  from Accessible Archive. `mac/FinanceSpeech.swift` is adapted from Core's `CoreSpeech.swift`.
+
 ## Public data feeds used (read-only, unauthenticated)
 
 - Coinbase Exchange public level-1 order book, `BTC-USD`.

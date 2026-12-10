@@ -42,6 +42,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual(len(self.run_lab("export", str(export))["files"]), 4)
         self.assertIn("simulated research results", (export / "report.txt").read_text())
 
+    def test_batch_practice_and_started_agent_with_loss_limit(self):
+        reply = self.run_lab("create", "--name", "Careful", "--cohort", "crypto", "--max-loss-pct", "5", "--start")
+        self.assertIn("Created and started", reply["message"])
+        self.assertEqual(self.run_lab("tick", "--count", "10")["remaining"], 38)
+        self.assertEqual(self.run_lab("tick", "--count", "10000")["remaining"], 0)
+        self.assertTrue(self.run_lab("tick")["complete"])
+        (agent,) = self.run_lab("status")["agents"]
+        # The 5% limit is reached during the synthetic series: the agent pauses and stops observing.
+        self.assertEqual((agent["max_loss_pct"], agent["status"]), ("5", "paused"))
+        self.assertLess(agent["frames"], 48)
+        self.assertLessEqual(float(agent["pnl"]), -1.25)
+        self.assertIn("one observation at a time",
+                      self.run_lab("tick", "--source", "live", "--count", "2", ok=False)["error"])
+
     def test_live_tick_without_permission_contacts_nothing(self):
         error = self.run_lab("tick", "--source", "live", ok=False)["error"]
         self.assertIn("--allow-spot", error)
