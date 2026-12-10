@@ -42,8 +42,42 @@ func runSmokeTest(_ controller: FinanceWindow) {
     guard NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Focused Area") != nil else {
         fail("Speech menu missing.")
     }
+    guard lab.item(withTitle: "Talk with the Planner…")?.keyEquivalent == "t",
+          NSApp.mainMenu?.item(withTitle: "Household")?.submenu?.item(withTitle: "Household Budget and Benefits…") != nil,
+          NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Briefing") != nil,
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Connect to Accessibility Core…") != nil
+    else { fail("Planner, Household, Briefing or Core menu item missing.") }
+
+    /// Planner and Household windows: labelled controls, a real conversation step, a summary.
+    func checkWindows(then next: @escaping () -> Void) {
+        controller.openPlanner()
+        let planner = controller.planner
+        waitFor("Planner never greeted.", { planner.sessionID != nil && !planner.busy }) {
+            guard planner.lastReply.contains("Which markets") else { fail("Planner opening question missing.") }
+            for view in descendants(planner.window.contentView!) {
+                if let button = view as? NSButton, (button.accessibilityLabel() ?? "").isEmpty {
+                    fail("Planner button without a label: \(button.title)")
+                }
+            }
+            planner.input.stringValue = "both markets"
+            planner.send()
+            waitFor("Planner did not answer.", { !planner.busy && planner.lastReply.contains("risk") }) {
+                guard planner.conversation.string.contains("You: both markets") else { fail("Conversation not shown.") }
+                planner.window.close()
+                controller.openHousehold()
+                let home = controller.household
+                waitFor("Household summary never loaded.", {
+                    home.summary.string.contains("No bank statements") && home.benefits.string.contains("Benefits check")
+                }) {
+                    home.window.close()
+                    next()
+                }
+            }
+        }
+    }
 
     waitFor("Initial status never loaded.", { !controller.busy && controller.agents.string != "Loading…" }) {
+      checkWindows {
         controller.beginComparison(capital: "25")
         waitFor("Comparison agents never appeared.", { !controller.busy && controller.lastAgents.count == 7 }) {
             controller.runPracticeSeries()
@@ -62,11 +96,12 @@ func runSmokeTest(_ controller: FinanceWindow) {
                     guard controller.statusLine.stringValue.contains("Background recorder") else {
                         fail("Status line does not report the background recorder.")
                     }
-                    print("Smoke test passed: window, labels, shortcuts, comparison, practice series, Pause All and recorder status.")
+                    print("Smoke test passed: window, labels, shortcuts, planner, household, comparison, practice series, Pause All and recorder status.")
                     exit(0)
                   }
                 }
             }
         }
+      }
     }
 }

@@ -27,7 +27,7 @@ final class LabBridge {
 
     init(database: String) { self.database = database }
 
-    func run(_ args: [String], completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    func run(_ args: [String], input: Data? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
         let database = self.database
         queue.async {
             let result = Result { () -> [String: Any] in
@@ -45,7 +45,11 @@ final class LabBridge {
                 let output = Pipe(), errors = Pipe()
                 process.standardOutput = output
                 process.standardError = errors
+                let feed = Pipe()
+                process.standardInput = feed
                 try process.run()
+                if let input { feed.fileHandleForWriting.write(input) }
+                try? feed.fileHandleForWriting.close()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 let problem = errors.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
@@ -121,6 +125,8 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     private(set) var lastAgents: [[String: Any]] = []
     private(set) var recorderSummary = "Background recorder status unknown."
     private var recorderInfo: [String: Any] = [:]
+    lazy var planner = PlannerWindow(owner: self)
+    lazy var household = HouseholdWindow(owner: self)
 
     static let experimentsFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Accessible Finances/Experiments")
@@ -300,6 +306,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("New Agent…", #selector(newAgent), "n", cmd),
             ("Start Comparison…", #selector(startComparison), "n", shiftCmd),
             ("Agent Controls…", #selector(agentControls), "k", cmd),
+            ("Talk with the Planner…", #selector(openPlanner), "t", cmd),
             ("Pause All Agents", #selector(pauseAll), ".", cmd),
             ("-", nil, "", cmd),
             ("Use Practice Data", #selector(usePractice), "7", cmd),
@@ -319,6 +326,10 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("-", nil, "", cmd),
             ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
             ("Check Accessibility Core", #selector(checkCore), "", cmd),
+            ("Connect to Accessibility Core…", #selector(connectCore), "", cmd),
+        ])
+        menu("Household", [
+            ("Household Budget and Benefits…", #selector(openHousehold), "h", shiftCmd),
         ])
         menu("View", [
             ("Larger Interface Size", #selector(largerText), "=", cmd),
@@ -328,6 +339,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         ])
         menu("Speech", [
             ("Speak Summary", #selector(speakSummary), "s", shiftCmd),
+            ("Speak Briefing", #selector(speakBriefing), "b", shiftCmd),
             ("Speak Focused Area", #selector(speakFocused), "u", cmd),
             ("Stop Speech", #selector(stopSpeech), "u", shiftCmd),
             ("-", nil, "", cmd),
@@ -803,9 +815,14 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     private func showRecorderSheet() {
         let installed = recorderInfo["installed"] as? Bool == true
         let paused = recorderInfo["paused"] as? Bool == true
+        let notifications = (recorderInfo["notifications"] as? [String: Any])?["notifications"] as? Bool ?? true
         let alert = NSAlert()
         alert.messageText = "Background Recorder"
-        alert.informativeText = recorderSummary
+        alert.informativeText = recorderSummary + (notifications
+            ? " Notifications are on: you hear about repeated failures and loss limits right away, and get a daily briefing."
+            : " Notifications are off.")
+        let toggle = PanelKit.checkbox("Notify me about problems, and with a daily briefing after 9 AM", on: notifications)
+        alert.accessoryView = PanelKit.form([("", toggle)])
         if !installed {
             alert.addButton(withTitle: "Turn On…")
         } else {
@@ -815,6 +832,11 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Close")
         ArchiveAppearance.styleSheet(alert.window)
         alert.beginSheetModal(for: window) { response in
+            if (toggle.state == .on) != notifications {
+                self.lab.run(["recorder", toggle.state == .on ? "notify-on" : "notify-off"]) { result in
+                    if case .success(let reply) = result { self.announce(reply["message"] as? String ?? "") }
+                }
+            }
             switch (installed, response) {
             case (false, .alertFirstButtonReturn):
                 DispatchQueue.main.async { self.confirmRecorderInstall() }
@@ -863,6 +885,63 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
                 self.announce(message)
             case .failure(let error):
                 self.announce("Accessibility Core check failed. \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc func connectCore() {
+        guard window.attachedSheet == nil else { return }
+        lab.run(["core", "status"]) { result in
+            let connected = ((try? result.get())?["activity"] as? [String: Any])?["connected"] as? Bool == true
+            let token = PanelKit.field("", label: "Connection token from Accessibility Core", secure: true)
+            let alert = NSAlert()
+            alert.messageText = "Connect to Accessibility Core"
+            alert.informativeText = (connected ? "Finances is sending its activity log to Core. " : "")
+                + "In Accessibility Core, choose Core → Connect Accessible Finances…, copy the token, and paste it "
+                + "here. Finances then sends Core its activity log: times, actions, outcomes and error types. It never "
+                + "sends amounts, prices or experiment details. Finances keeps working if Core is off."
+            alert.accessoryView = PanelKit.form([("Connection token", token)])
+            alert.addButton(withTitle: "Connect")
+            if connected { alert.addButton(withTitle: "Disconnect") }
+            alert.addButton(withTitle: "Cancel")
+            ArchiveAppearance.styleSheet(alert.window)
+            alert.window.initialFirstResponder = token
+            alert.beginSheetModal(for: self.window) { response in
+                if response == .alertFirstButtonReturn {
+                    let payload = try? JSONSerialization.data(withJSONObject: ["token": token.stringValue])
+                    self.lab.run(["core", "connect"], input: payload) { result in
+                        switch result {
+                        case .success(let reply): self.announce(reply["message"] as? String ?? "Connected.")
+                        case .failure(let error): self.announce(error.localizedDescription)
+                        }
+                    }
+                } else if connected && response == .alertSecondButtonReturn {
+                    self.perform(["core", "disconnect"])
+                }
+            }
+        }
+    }
+
+    @objc func openPlanner() { planner.show() }
+    @objc func openHousehold() { household.show() }
+
+    /// Called by the Planner window after an agent starts: show that agent's source.
+    func plannerStartedAgent(source key: String) {
+        if key != source, let index = sources.firstIndex(where: { $0.key == key }) {
+            sourceMenu.selectItem(at: index)
+        }
+        refresh()
+    }
+
+    @objc func speakBriefing() {
+        lab.run(["briefing"]) { result in
+            switch result {
+            case .success(let reply):
+                let text = reply["text"] as? String ?? ""
+                self.feedback.stringValue = text
+                self.speech.speak(text)
+            case .failure(let error):
+                self.announce("Could not prepare the briefing. \(error.localizedDescription)")
             }
         }
     }

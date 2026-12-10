@@ -9,7 +9,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/finance_lab"
 cp "$repo/mac/Info.plist" "$app/Contents/Info.plist"
 cp "$repo/lab.py" "$app/Contents/Resources/lab.py"
 cp "$repo"/finance_lab/*.py "$app/Contents/Resources/finance_lab/"
-sources=("$repo/mac/FinanceSpeech.swift" "$repo/mac/FinanceWindow.swift" "$repo/mac/main.swift")
+sources=("$repo/mac/FinanceSpeech.swift" "$repo/mac/PanelKit.swift" "$repo/mac/PlannerWindow.swift"
+         "$repo/mac/HouseholdWindow.swift" "$repo/mac/FinanceWindow.swift" "$repo/mac/main.swift")
 if [ "${ACCESSIBLE_FINANCES_SMOKE_TEST:-0}" = "1" ]; then
     sources+=(-D SMOKE_TEST "$repo/mac/SmokeTest.swift")
 fi

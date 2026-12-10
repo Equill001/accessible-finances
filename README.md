@@ -29,6 +29,7 @@ The window uses white bold text on black and follows the interface size shared w
 - New Agent: Command-N.
 - Start Comparison (seven matched agents): Shift-Command-N.
 - Agent Controls (start, pause or end one agent): Command-K.
+- Talk with the Planner (set up an agent by conversation): Command-T.
 - Pause All Agents, the emergency stop: Command-period. It is never disabled.
 - Use Practice Data: Command-7. Use Live Public Prices: Command-8. Use Replayed Recordings: Command-9.
 - Focus Market: Command-1. Focus Agents: Command-2. Focus Recent Records: Command-3.
@@ -38,11 +39,15 @@ The window uses white bold text on black and follows the interface size shared w
 - Open Experiment: Command-O.
 - Export Results: Command-E.
 - Background Recorder: Command-B. This shows the recorder's status, with buttons to turn it on, pause, resume or turn off.
-- Replay a Recording, and Check Accessibility Core, have no shortcut.
+- Connect to Accessibility Core: paste the token from Core → Connect Accessible Finances.
+- Replay a Recording, Check Accessibility Core and Connect to Accessibility Core have no shortcut.
+
+**Household menu**
+- Household Budget and Benefits: Shift-Command-H.
 
 **Other menus**
 - View: Command-equals is larger, Command-minus is smaller, and Command-0 resets the size.
-- Speech: Shift-Command-S speaks a summary. Command-U speaks the focused area. Shift-Command-U stops speech. Personal Voice is supported.
+- Speech: Shift-Command-S speaks a summary. Shift-Command-B speaks the daily briefing. Command-U speaks the focused area. Shift-Command-U stops speech. Personal Voice is supported.
 
 ### Your first experiment
 
@@ -67,6 +72,52 @@ Without the app:
 /usr/bin/python3 lab.py recorder pause
 /usr/bin/python3 lab.py recorder uninstall
 ```
+
+## Talk with the Planner
+
+Press Command-T. The Planner asks up to six short questions, in plain words:
+- which markets;
+- how you feel about risk;
+- how much pretend money;
+- the most it may lose before stopping;
+- practice or live prices;
+- and, if you choose to say, whether you receive SSI, SSDI, Medicaid or have an ABLE account.
+
+Type or dictate answers. Say explain to hear what anything means, go back to change your last answer, or start over.
+
+Before anything starts, the Planner reads back exactly what the agent will do, what it costs and how it can lose. The agent starts only after you check "I understand" and choose Start Agent. The full consent text and the conversation are saved with the agent's records.
+
+If Ollama is running on this Mac, a local AI model may answer your questions and help read unclear answers. It always says when it did. The lab's own rules check everything the AI reads, and they always write the final summary. Nothing is sent over the internet.
+
+## Household budget and benefits
+
+Press Shift-Command-H. Download a CSV statement from your bank's website, then choose Import Bank Statement. Importing the same file twice is safe. Afterwards the window reads back the largest amounts in and out, so you can check the signs.
+
+The monthly summary covers:
+- money in and money out;
+- benefit payments;
+- spending by category;
+- your budgets;
+- changes from the previous month;
+- charges that repeat each month.
+
+Benefits Settings records whether you receive SSI, SSDI or Medicaid, or have an ABLE account. The Benefits Check then explains the limits that matter, using SSA's 2026 figures:
+- the SSI resource limit, $2,000;
+- SSDI's work limit, $1,690 a month, or $2,830 if blind;
+- ABLE accounts: $20,000 a year can go in, and the first $100,000 is not counted by SSI.
+
+If you enter the amounts, it also says how much room you have under the limits. Household data is stored separately and never appears in experiment exports. It is general information, not legal advice.
+
+## Spoken briefing and notifications
+
+Shift-Command-B speaks a briefing: what the recorder did in the last 24 hours, how each live agent is doing, and anything that needs your attention.
+
+While the background recorder is on, macOS notifications tell you right away about:
+- repeated recording failures;
+- recovery after failures;
+- an agent reaching its loss limit.
+
+A short daily briefing arrives after 9 AM. Turn notifications off in the Background Recorder window, Command-B. The first notification may ask permission for Script Editor, which delivers them.
 
 ## Command-line recovery interface
 

@@ -235,7 +235,7 @@ def parse_args():
     plan.add_argument("action", choices=["start", "say", "accept", "show"])
     plan.add_argument("--id", type=int, help="conversation number from planner start")
     plan.add_argument("--text", default="", help="what you say, or the confirmation 'I understand'")
-    plan.add_argument("--ai", choices=["auto", "off"], default="auto",
+    plan.add_argument("--ai", choices=["auto", "off"], default=os.environ.get("ACCESSIBLE_FINANCES_PLANNER_AI", "auto"),
                       help="auto: use a local Ollama model on this Mac if one is running")
     home = subs.add_parser("household", help="bank statement import, monthly summary, budgets and benefits check")
     home.add_argument("action", choices=["summary", "import", "benefits", "profile", "rule", "budget"])
