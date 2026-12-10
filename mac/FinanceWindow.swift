@@ -127,6 +127,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     private var recorderInfo: [String: Any] = [:]
     lazy var planner = PlannerWindow(owner: self)
     lazy var household = HouseholdWindow(owner: self)
+    lazy var strategy = StrategyWindow(owner: self)
 
     static let experimentsFolder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Accessible Finances/Experiments")
@@ -307,6 +308,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("Start Comparison…", #selector(startComparison), "n", shiftCmd),
             ("Agent Controls…", #selector(agentControls), "k", cmd),
             ("Talk with the Planner…", #selector(openPlanner), "t", cmd),
+            ("Describe a Strategy…", #selector(openStrategy), "d", cmd),
             ("Pause All Agents", #selector(pauseAll), ".", cmd),
             ("-", nil, "", cmd),
             ("Use Practice Data", #selector(usePractice), "7", cmd),
@@ -999,6 +1001,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
 
     @objc func openPlanner() { planner.show() }
     @objc func openHousehold() { household.show() }
+    @objc func openStrategy() { strategy.show() }
 
     /// Called by the Planner window after an agent starts: show that agent's source.
     func plannerStartedAgent(source key: String) {
