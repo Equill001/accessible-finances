@@ -65,7 +65,7 @@ things for information only. Neither changes the verdict.
 `lab.py replay --strategy fairvalue` re-runs this experiment on an exported frames.jsonl, for
 replication. The staged plan beyond E1 is in [RESEARCH_PROTOCOL.md](RESEARCH_PROTOCOL.md).
 
-**Status.** Registered. Not started.
+**Status.** Started 2026-12-11 at 07:40 UTC with code at commit 68de84b: seven agents at $25 each on live prices, background recorder every 60 seconds. The protocol's OSF posting has not been done yet; this git history is the timestamped record until then.
 
 ## E0. Momentum on synthetic practice data (2026-12-10)
 
