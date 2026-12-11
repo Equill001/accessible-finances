@@ -6,3 +6,6 @@ build/
 dist/
 third_party/research/
 *.sqlite*
+
+# Private resume notes for AI sessions; may mention personal details.
+.handoff/
