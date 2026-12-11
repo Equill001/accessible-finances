@@ -4,7 +4,7 @@ Draft 1, written 2026-12-10 from the research protocol, the experiment registry 
 Status: draft for the project director to review. No live data had been collected when it was written,
 so it describes what will be done. Change the verbs to the past tense once the study has run.
 
-Author: [project director's name]. Software: Accessible Finances, GPL-3.0,
+Author: Evan. Software: Accessible Finances, GPL-3.0,
 https://github.com/Equill001/accessible-finances.
 
 This section is written to be read with a screen reader. It uses headings and lists, not tables.

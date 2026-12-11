@@ -3,7 +3,7 @@
 Version 1, drafted 2026-12-10. Status: draft for the project director to review. It has not been posted
 or registered anywhere yet.
 
-Author: [project director's name]. Software: Accessible Finances, GPL-3.0.
+Author: Evan. Software: Accessible Finances, GPL-3.0.
 
 This document is written to be read with a screen reader. It uses headings and lists, not tables.
 
@@ -206,7 +206,7 @@ and judge after the same period.
 ## 11. Checklist before posting to OSF
 
 1. Done 2026-12-11: the director confirmed the stage-2 gate numbers.
-2. Fill in the author name.
+2. Done 2026-12-11: author name filled in (Evan).
 3. Create a free OSF project, and upload this file and EXPERIMENT_REGISTRY.md as a registration.
 4. Record the OSF link and the current git commit in a dated note in the registry.
 5. Then start E1's live collection.
