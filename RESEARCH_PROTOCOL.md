@@ -72,7 +72,7 @@ Each stage begins only when the one before it passes its gate. Gates are fixed h
 - What runs: `lab.py shadow` (Shift-Command-J) on E1 and E2. It rebuilds each order a real bot would
   have sent, at the moment it decided, and sends nothing. The project contains no code that can send
   an order.
-- Proposed gate, for the director to confirm before posting:
+- Gate, confirmed by the project director on 2026-12-11:
   - at least 90 percent of orders had enough displayed quantity;
   - at least 95 percent of orders were decided on a quote under two minutes old;
   - after subtracting the total price gap, where paper was more favorable than the price seen, the
@@ -205,7 +205,7 @@ and judge after the same period.
 
 ## 11. Checklist before posting to OSF
 
-1. The director reads this protocol and confirms or changes the stage-2 gate numbers.
+1. Done 2026-12-11: the director confirmed the stage-2 gate numbers.
 2. Fill in the author name.
 3. Create a free OSF project, and upload this file and EXPERIMENT_REGISTRY.md as a registration.
 4. Record the OSF link and the current git commit in a dated note in the registry.
