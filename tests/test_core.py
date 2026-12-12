@@ -63,7 +63,9 @@ class CoreActivityTests(unittest.TestCase):
 
     def setUp(self):
         import select, subprocess, sys
-        fixture = tempfile.TemporaryDirectory(dir="/private/tmp", prefix="af-core-")
+        # A short directory keeps the Unix socket path under the macOS limit.
+        short = "/private/tmp" if Path("/private/tmp").is_dir() else "/tmp"
+        fixture = tempfile.TemporaryDirectory(dir=short, prefix="af-core-")
         self.addCleanup(fixture.cleanup)
         root = Path(fixture.name).resolve()
         self.core_state, self.state, self.db = root / "core", root / "finances", root / "experiment.sqlite3"

@@ -66,14 +66,13 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 
 1. **VoiceOver walk-through of the Mac app by the project director.** Report any control that
    is hard to find, hear or understand. The app has not yet been checked on screen.
-2. **Start experiment E1** ([EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md)). Choose live prices
-   (Command-8), start a fair-value comparison (Shift-Command-N), then turn on the recorder (Command-B).
-   After a few days, export and evaluate it against the pre-registered criteria.
-3. **Statistical controls** before reading any result: random-entry null, split-half sign check,
-   cost sensitivity. Adapt the *methods* from Cody Hurst's Strategy Lab (see the license note
-   below).
+2. **Experiment E1 is running** (started 2026-12-11 07:40 UTC; see [EXPERIMENT_REGISTRY.md](EXPERIMENT_REGISTRY.md)).
+   Let it collect for several days, then read the verdict with `lab.py judge` (Command-J).
+3. **Statistical controls**: the judge now covers the registered criteria, split halves, electricity
+   and precision. Still to add: a random-entry null across many seeds and noise injection (methods
+   from Cody Hurst's Strategy Lab, see the license note below).
 4. More strategies, including human-described hypotheses turned into rules (charter section 13).
-   The Planner chooses settings for the fair-value strategy only; describing a new strategy in words is next.
+   Describing a strategy in words (Command-D) exists; turning those descriptions into tested rules is next.
 5. Core stage 2: ask Core which AI model to use (`models.route`) once Core offers it; until then the
    Planner picks from its own preference list or `ACCESSIBLE_FINANCES_MODEL`.
 6. Household: encrypt the household database at rest, recurring-bill reminders, a benefits-aware
@@ -110,8 +109,8 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 ## Resume commands
 
 ```bash
-cd "$HOME/Documents/Codex projects /Vibe coding - File Vault /accessible-finances"
-git switch claude/restore-market-data
+cd "$HOME/Documents/Codex projects/Vibe coding - File Vault /accessible-finances"
+git switch main
 /usr/bin/python3 -m unittest discover -s tests -v
 mac/test.sh
 mac/build.sh
@@ -136,5 +135,16 @@ The default experiment file is `~/Library/Application Support/Accessible Finance
   separately, simulation-only first.
 - New this round: Describe a Strategy window (Command-D), monthly benefits
   reminder (set per user in the private household file, never in the repo), method section draft in paper/METHODS.md, GitHub repository made public
-  (github.com/Equill001/accessible-finances). The newest work is on branch claude/restore-market-data;
-  main has not been updated.
+  (github.com/Equill001/accessible-finances). As of 2026-12-11, main and claude/restore-market-data are the same commit.
+
+## Notes added 2026-12-12 (housekeeping)
+
+- The director's standing rule: these apps are disability accommodations. Work should run in the
+  background and ask the director for as little as possible. Old audits and branches may be deleted.
+- Branch `claude/audit-evaluation` is superseded and can be deleted by any session that can push.
+  Its guard test and recorder stall warning are on main, and `judge.py` replaced its `evaluate.py`.
+  The cloud session that tried could not delete branches through its proxy.
+- `tests/test_core.py` now falls back to `/tmp` when `/private/tmp` does not exist, so the
+  Finances-to-Core activity test also runs on Linux. All 106 tests pass there with Core checked out beside Finances.
+- The project folder was renamed on 2026-12-10 to remove the trailing space after "Codex projects".
+  Reinstall the background recorder after updating the code, because it runs its own copy.
