@@ -74,6 +74,51 @@ class HouseholdTests(unittest.TestCase):
         self.assertEqual(cats["KROGER #123"], "Groceries")
         self.assertEqual(cats["TRANSFER TO SAVINGS"], "Transfers")
 
+    def test_ofx_version_1_and_qfx_import_without_storing_account_numbers(self):
+        # Synthetic statement in OFX 1 (SGML) form: leaf tags are not closed.
+        sgml = ("OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX><SIGNONMSGSRSV1><SONRS><FI><ORG>Test Bank"
+                "</FI></SONRS></SIGNONMSGSRSV1><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM>"
+                "<ACCTID>999988887777</BANKACCTFROM><BANKTRANLIST>"
+                "<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261103120000[-5:EST]<TRNAMT>943.00<FITID>A1"
+                "<NAME>SSA TREAS 310 XXSOC SEC</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261104<TRNAMT>-700.00<FITID>A2"
+                "<NAME>RENT PAYMENT<MEMO>October</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261105<TRNAMT>-12.50<FITID>A3"
+                "<NAME>KROGER #123</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261105<TRNAMT>-12.50<FITID>A4"
+                "<NAME>KROGER #123</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>bad<TRNAMT>-1.00<FITID>A5<NAME>Broken</STMTTRN>"
+                "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>\n")
+        qfx = Path(self.folder.name) / "statement.qfx"
+        qfx.write_text(sgml)
+        first = self.home.import_statement(qfx)
+        self.assertEqual((first["added"], first["unreadable"]), (4, 1))
+        self.assertIn("largest money out was $700.00 for RENT PAYMENT", first["message"])
+        again = self.home.import_statement(qfx)
+        self.assertEqual((again["added"], again["duplicates"]), (0, 4))
+        rows = list(self.home.db.execute("SELECT * FROM transactions ORDER BY date"))
+        self.assertEqual(rows[0]["category"], "Benefits income")
+        self.assertEqual(rows[0]["amount"], "943.00")
+        self.assertNotIn("999988887777", repr([tuple(r) for r in rows]))
+
+    def test_ofx_version_2_xml_and_csv_still_route_correctly(self):
+        xml = ('<?xml version="1.0"?><?OFX OFXHEADER="200" VERSION="220"?><OFX><BANKMSGSRSV1><STMTTRNRS>'
+               "<STMTRS><BANKTRANLIST><STMTTRN><DTPOSTED>20261110</DTPOSTED><TRNAMT>-4.25</TRNAMT>"
+               "<FITID>X1</FITID><NAME>Caf&amp;eacute; &amp; Bakery</NAME></STMTTRN></BANKTRANLIST>"
+               "</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>")
+        path = Path(self.folder.name) / "download.ofx"
+        path.write_text(xml)
+        result = self.home.import_statement(path, account="Card")
+        self.assertEqual(result["added"], 1)
+        row = self.home.db.execute("SELECT * FROM transactions").fetchone()
+        self.assertEqual((row["date"], row["amount"], row["account"]), ("2026-11-10", "-4.25", "Card"))
+        self.assertEqual(row["description"], "Caf&eacute; & Bakery")
+        self.assertEqual(self.home.import_statement(self.csv)["added"], 11)
+        empty = Path(self.folder.name) / "empty.ofx"
+        empty.write_text("<OFX></OFX>")
+        with self.assertRaises(ValueError):
+            self.home.import_statement(empty)
+
     def test_monthly_summary_budget_rules_and_recurring(self):
         self.home.import_csv(self.csv)
         self.home.set_budget("Groceries", "100")
