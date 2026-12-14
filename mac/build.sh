@@ -49,8 +49,14 @@ install_app() {
 
 if [ "${ACCESSIBLE_FINANCES_SMOKE_TEST:-0}" != "1" ] && [ "${ACCESSIBLE_FINANCES_SKIP_INSTALL:-0}" != "1" ] && [ "$build_dir" = "$default_build_dir" ]; then
     install_dir="${ACCESSIBLE_FINANCES_INSTALL_DIR:-$HOME/Applications}"
-    install_app "$app" "$install_dir"
-    install_app "$budget_app" "$install_dir"
+    installed_finance="$(install_app "$app" "$install_dir")"
+    installed_budget="$(install_app "$budget_app" "$install_dir")"
+    printf '%s\n' "$installed_finance" "$installed_budget"
+    registrar="$shared/register_current_app.py"
+    if [ "$install_dir" = "$HOME/Applications" ] && [ -f "$registrar" ]; then
+        /usr/bin/python3 "$registrar" register finance "$installed_finance" --repo "$repo" >/dev/null
+        /usr/bin/python3 "$registrar" register budget "$installed_budget" --repo "$repo" >/dev/null
+    fi
 else
     printf '%s\n' "$app"
     printf '%s\n' "$budget_app"
