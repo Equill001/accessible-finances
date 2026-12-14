@@ -414,8 +414,8 @@ def run_household(args):
     try:
         if args.action == "import":
             if not args.file:
-                raise ValueError("Choose a CSV statement with --file.")
-            return home.import_csv(args.file, args.account, args.spending_positive)
+                raise ValueError("Choose a CSV, OFX or QFX statement with --file.")
+            return home.import_statement(args.file, args.account, args.spending_positive)
         if args.action == "reminder":
             from datetime import date
             return home.reminder(date.fromisoformat(args.date) if args.date else None)
