@@ -76,6 +76,8 @@ def discover(socket_path=None):
 DEFAULT_SOCKET = Path.home() / ".accessibility-core" / "core.sock"
 TOKEN_FILE = "core-activity.token"
 ACTIVITY_SCOPE = "app.activity.v1"
+DEFAULT_APP_ID = "accessible-finances"
+VALID_APP_IDS = ("accessible-finances", "accessible-budget")
 _LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
 
 
@@ -106,9 +108,9 @@ def _request(message, socket_path=None, timeout=0.5):
     return reply
 
 
-def _read_token(state):
+def _read_token_file(path):
     try:
-        fd = os.open(Path(state) / TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(Path(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     with os.fdopen(fd, "rb") as stream:
@@ -119,16 +121,44 @@ def _read_token(state):
     return data[:-1].decode("ascii") if re.fullmatch(rb"[a-f0-9]{64}\n", data) else None
 
 
-def connect(token, state, socket_path=None):
+def _read_token(state):
+    return _read_token_file(Path(state) / TOKEN_FILE)
+
+
+def _suite_token_path(app_id=DEFAULT_APP_ID, socket_path=None, suite_tokens_dir=None):
+    if app_id not in VALID_APP_IDS:
+        raise ValueError(f"Unsupported suite app id: {app_id}")
+    if suite_tokens_dir is not None:
+        base = Path(suite_tokens_dir).expanduser()
+    elif socket_path is not None:
+        base = Path(socket_path).expanduser().parent / "suite-tokens"
+    else:
+        base = DEFAULT_SOCKET.parent / "suite-tokens"
+    return base / f"{app_id}.token"
+
+
+def _resolve_token(state=None, app_id=DEFAULT_APP_ID, socket_path=None, suite_tokens_dir=None):
+    if state is not None:
+        manual = _read_token_file(Path(state) / TOKEN_FILE)
+        if manual is not None:
+            return manual, "manual"
+    suite = _read_token_file(_suite_token_path(app_id, socket_path=socket_path, suite_tokens_dir=suite_tokens_dir))
+    if suite is not None:
+        return suite, "suite"
+    return None, None
+
+
+def connect(token, state, socket_path=None, app_id=DEFAULT_APP_ID):
+    title = "Accessible Budget" if app_id == "accessible-budget" else "Accessible Finances"
     if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token.strip()):
-        raise ValueError("Paste the 64-character token from Accessibility Core → Connect Accessible Finances.")
+        raise ValueError(f"Paste the 64-character token from Accessibility Core → Connect {title}.")
     token = token.strip()
     try:
         reply = _request({"action": "app.scopes", "token": token}, socket_path, timeout=1)
     except (OSError, ValueError):
         raise ValueError("Accessibility Core is not running. Start it in the Core panel and try again.")
     if ACTIVITY_SCOPE not in reply.get("scopes", []):
-        raise ValueError("Core did not accept this token. In Core choose Connect Accessible Finances for a new one.")
+        raise ValueError(f"Core did not accept this token. In Core choose Connect {title} for a new one.")
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = state / (TOKEN_FILE + ".new")
@@ -137,8 +167,8 @@ def connect(token, state, socket_path=None):
     with os.fdopen(fd, "w") as stream:
         stream.write(token + "\n")
     os.replace(temp, state / TOKEN_FILE)
-    report("core-connect", "finished", 0, state=state, socket_path=socket_path)
-    return {"connected": True, "message": "Accessible Finances now sends its activity log to Accessibility Core. "
+    report("core-connect", "finished", 0, state=state, socket_path=socket_path, app_id=app_id)
+    return {"connected": True, "message": f"{title} now sends its activity log to Accessibility Core. "
             "It sends command names, outcomes and timings only, never amounts or prices."}
 
 
@@ -147,16 +177,23 @@ def disconnect(state):
     return {"connected": False, "message": "Accessible Finances stopped sending activity to Core."}
 
 
-def connection(state):
-    connected = _read_token(state) is not None
-    return {"connected": connected, "message": ("Sending activity to Core." if connected
-                                                else "Not sending activity to Core.")}
+def connection(state, app_id=DEFAULT_APP_ID, socket_path=None, suite_tokens_dir=None):
+    token, source = _resolve_token(state, app_id=app_id, socket_path=socket_path, suite_tokens_dir=suite_tokens_dir)
+    connected = token is not None
+    if source == "suite":
+        message = "Sending activity to Core via suite auto-pairing."
+    elif connected:
+        message = "Sending activity to Core."
+    else:
+        message = "Not sending activity to Core."
+    return {"connected": connected, "source": source, "app_id": app_id, "message": message}
 
 
-def report(operation, status, duration_ms, cause="-", run="-", state=None, socket_path=None):
+def report(operation, status, duration_ms, cause="-", run="-", state=None, socket_path=None,
+           app_id=DEFAULT_APP_ID, suite_tokens_dir=None):
     """Best effort. Returns True when Core stored or already had the event; never raises."""
     try:
-        token = _read_token(state) if state is not None else None
+        token, _ = _resolve_token(state, app_id=app_id, socket_path=socket_path, suite_tokens_dir=suite_tokens_dir)
         if token is None:
             return False
         cause = cause if cause == "-" or _LABEL.fullmatch(cause) else "error"

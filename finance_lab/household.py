@@ -508,3 +508,26 @@ def benefits_text(p):
                  "Free benefits counseling: the Work Incentives Planning and Assistance program, through "
                  "Ticket to Work at choosework.ssa.gov.")
     return "\n".join(lines)
+
+
+def read_profile_readonly(path=DEFAULT_PATH):
+    """Read the household benefits profile strictly read-only without creating or touching the DB."""
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return None
+    try:
+        conn.row_factory = sqlite3.Row
+        values = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM profile")}
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    result = {flag: values.get(flag) == "yes" for flag in PROFILE_FLAGS}
+    for key in PROFILE_MONEY:
+        result[key] = values.get(key)
+    result["answered"] = "answered" in values
+    return result

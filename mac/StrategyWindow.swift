@@ -17,13 +17,13 @@ final class StrategyWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     lazy var startButton = PanelKit.button("Start Live Paper Experiment…", self, #selector(startIt))
     lazy var speakButton = PanelKit.button("Speak Result", self, #selector(speakResult))
 
-    private unowned let owner: FinanceWindow
+    private unowned let owner: LabHost
     private(set) var busy = false
     private(set) var ready = false
     private(set) var lastText = ""
     private var readWords = ""
 
-    init(owner: FinanceWindow) {
+    init(owner: LabHost) {
         self.owner = owner
         super.init()
         build()

@@ -42,17 +42,19 @@ func runSmokeTest(_ controller: FinanceWindow) {
     guard NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Focused Area") != nil else {
         fail("Speech menu missing.")
     }
+    guard NSApp.mainMenu?.item(withTitle: "Household") == nil,
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Connect to Accessibility Core…") == nil
+    else { fail("Removed Household or manual Core pairing menu item still present.") }
     guard lab.item(withTitle: "Talk with the Planner…")?.keyEquivalent == "t",
-          NSApp.mainMenu?.item(withTitle: "Household")?.submenu?.item(withTitle: "Household Budget and Benefits…") != nil,
           NSApp.mainMenu?.item(withTitle: "Speech")?.submenu?.item(withTitle: "Speak Briefing") != nil,
-          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Connect to Accessibility Core…") != nil,
+          NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Check Accessibility Core") != nil,
           NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Judge the Experiment")?.keyEquivalent == "j",
           NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Running Costs…") != nil,
           NSApp.mainMenu?.item(withTitle: "Experiment")?.submenu?.item(withTitle: "Shadow Order Check") != nil,
           lab.item(withTitle: "Describe a Strategy…")?.keyEquivalent == "d"
-    else { fail("Planner, Household, Briefing or Core menu item missing.") }
+    else { fail("Planner, Briefing, Core or Experiment menu item missing.") }
 
-    /// Planner and Household windows: labelled controls, a real conversation step, a summary.
+    /// Planner and Strategy windows: labelled controls and a real conversation/strategy step.
     func checkWindows(then next: @escaping () -> Void) {
         controller.openPlanner()
         let planner = controller.planner
@@ -68,33 +70,26 @@ func runSmokeTest(_ controller: FinanceWindow) {
             waitFor("Planner did not answer.", { !planner.busy && planner.lastReply.contains("risk") }) {
                 guard planner.conversation.string.contains("You: both markets") else { fail("Conversation not shown.") }
                 planner.window.close()
-                controller.openHousehold()
-                let home = controller.household
-                waitFor("Household summary never loaded.", {
-                    home.summary.string.contains("No bank statements") && home.benefits.string.contains("Benefits check")
-                }) {
-                    home.window.close()
-                    controller.openStrategy()
-                    let strategy = controller.strategy
-                    for view in descendants(strategy.window.contentView!) {
-                        if let button = view as? NSButton, (button.accessibilityLabel() ?? "").isEmpty {
-                            fail("Strategy button without a label: \(button.title)")
-                        }
+                controller.openStrategy()
+                let strategy = controller.strategy
+                for view in descendants(strategy.window.contentView!) {
+                    if let button = view as? NSButton, (button.accessibilityLabel() ?? "").isEmpty {
+                        fail("Strategy button without a label: \(button.title)")
                     }
-                    guard !strategy.startButton.isEnabled else { fail("Start enabled before a reading.") }
-                    strategy.words.stringValue = "Buy a Kalshi contract when the price is below 30 cents. Sell at a 10 cent profit."
-                    strategy.readBack()
-                    waitFor("Strategy was never read back.", {
-                        !strategy.busy && strategy.lastText.contains("its price is below 30 cents")
+                }
+                guard !strategy.startButton.isEnabled else { fail("Start enabled before a reading.") }
+                strategy.words.stringValue = "Buy a Kalshi contract when the price is below 30 cents. Sell at a 10 cent profit."
+                strategy.readBack()
+                waitFor("Strategy was never read back.", {
+                    !strategy.busy && strategy.lastText.contains("its price is below 30 cents")
+                }) {
+                    guard strategy.startButton.isEnabled else { fail("Start not enabled after a reading.") }
+                    strategy.testIt()
+                    waitFor("Strategy test never finished.", {
+                        !strategy.busy && strategy.lastText.contains("coin-flip control")
                     }) {
-                        guard strategy.startButton.isEnabled else { fail("Start not enabled after a reading.") }
-                        strategy.testIt()
-                        waitFor("Strategy test never finished.", {
-                            !strategy.busy && strategy.lastText.contains("coin-flip control")
-                        }) {
-                            strategy.window.close()
-                            next()
-                        }
+                        strategy.window.close()
+                        next()
                     }
                 }
             }
@@ -121,7 +116,7 @@ func runSmokeTest(_ controller: FinanceWindow) {
                     guard controller.statusLine.stringValue.contains("Background recorder") else {
                         fail("Status line does not report the background recorder.")
                     }
-                    print("Smoke test passed: window, labels, shortcuts, planner, household, strategy window, comparison, practice series, Pause All and recorder status.")
+                    print("Smoke test passed: window, labels, shortcuts, planner, strategy window, comparison, practice series, Pause All and recorder status.")
                     exit(0)
                   }
                 }

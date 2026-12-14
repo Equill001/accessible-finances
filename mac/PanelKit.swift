@@ -1,6 +1,93 @@
 import AppKit
 
-/// Shared building blocks for the Planner and Household windows: the same black, bold,
+/// Read-only text area where Tab moves focus instead of inserting a tab.
+final class ReadingTextView: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 48 && event.modifierFlags.intersection([.control, .option, .command]).isEmpty {
+            if event.modifierFlags.contains(.shift) {
+                window?.selectPreviousKeyView(self)
+            } else {
+                window?.selectNextKeyView(self)
+            }
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+struct LabError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// Runs the bundled Python laboratory (`lab.py --json`). All accounting stays in Python.
+final class LabBridge {
+    private let queue: DispatchQueue
+    var database: String
+    let appId: String
+
+    init(database: String, appId: String = "accessible-finances") {
+        self.database = database
+        self.appId = appId
+        self.queue = DispatchQueue(label: "org.accessible-finances.lab.\(appId)")
+    }
+
+    func run(_ args: [String], input: Data? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        let database = self.database
+        let appId = self.appId
+        queue.async {
+            let result = Result { () -> [String: Any] in
+                guard let script = Bundle.main.url(forResource: "lab", withExtension: "py") else {
+                    throw LabError(message: "The app is missing its bundled laboratory script.")
+                }
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                // -I: ignore the user's Python environment. -B: never write into the signed app bundle.
+                var options = ["--app-id", appId, "--database", database, "--json"]
+                if let state = ProcessInfo.processInfo.environment["ACCESSIBLE_FINANCES_RECORDER_STATE"] {
+                    options += ["--recorder-state", state]  // tests use a disposable recorder folder
+                }
+                process.arguments = ["-I", "-B", script.path] + options + args
+                let output = Pipe(), errors = Pipe()
+                process.standardOutput = output
+                process.standardError = errors
+                let feed = Pipe()
+                process.standardInput = feed
+                try process.run()
+                if let input { feed.fileHandleForWriting.write(input) }
+                try? feed.fileHandleForWriting.close()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                let problem = errors.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                guard process.terminationStatus == 0 else {
+                    if let reply = try? JSONSerialization.jsonObject(with: problem) as? [String: Any],
+                       let message = reply["error"] as? String {
+                        throw LabError(message: message)
+                    }
+                    let text = String(decoding: problem, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    throw LabError(message: text.isEmpty ? "The laboratory stopped unexpectedly." : text)
+                }
+                guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw LabError(message: "The laboratory returned an unreadable reply.")
+                }
+                return reply
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+}
+
+protocol LabHost: AnyObject {
+    var lab: LabBridge { get }
+    var speech: SuiteSpeech { get }
+    func plannerStartedAgent(source key: String)
+}
+
+extension LabHost {
+    func plannerStartedAgent(source key: String) {}
+}
+
+/// Shared building blocks for the secondary and household windows: the same black, bold,
 /// VoiceOver-labelled controls as the main window.
 enum PanelKit {
     static func button(_ title: String, _ target: AnyObject, _ action: Selector) -> NSButton {

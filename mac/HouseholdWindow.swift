@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// Household budget and benefits: import a bank's CSV statement, read the monthly summary,
 /// set budgets, fix categories, and check benefit limits. Everything stays on this Mac in a
-/// separate household file that experiment exports never include.
+/// private household database.
 final class HouseholdWindow: NSObject, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 780),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -18,13 +18,18 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
     lazy var ruleButton = PanelKit.button("Fix a Category…", self, #selector(fixCategory))
     lazy var speakButton = PanelKit.button("Speak Summary", self, #selector(speakSummary))
 
-    private unowned let owner: FinanceWindow
+    let lab: LabBridge
+    let speech: SuiteSpeech
+    private var pending = 0
+    var busy: Bool { pending > 0 }
+    private(set) var loaded = false
     private(set) var months: [String] = []
     private var categories: [String] = []
     private var profile: [String: Any] = [:]
 
-    init(owner: FinanceWindow) {
-        self.owner = owner
+    init(lab: LabBridge, speech: SuiteSpeech) {
+        self.lab = lab
+        self.speech = speech
         super.init()
         build()
     }
@@ -41,7 +46,7 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
         monthMenu.action = #selector(monthChanged)
         let note = NSTextField(wrappingLabelWithString:
             "Your real household money, read from statements you download. Nothing connects to your bank, "
-            + "and this information never leaves this Mac or appears in experiment exports.")
+            + "and this information never leaves this Mac.")
         let summaryScroll = PanelKit.readingArea(summary, label: "Monthly summary")
         let benefitsScroll = PanelKit.readingArea(benefits, label: "Benefits check")
         _ = PanelKit.install([note, PanelKit.row([importButton, benefitsButton, budgetButton]),
@@ -61,18 +66,25 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
     func show() {
         if !window.isVisible { window.center() }
         window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(importButton)
         reload()
     }
 
-    private func say(_ message: String) {
+    func announce(_ message: String) {
         feedback.stringValue = message
         PanelKit.announce(message, in: window)
+    }
+
+    private func say(_ message: String) {
+        announce(message)
     }
 
     func reload(month: String? = nil) {
         var args = ["household", "summary"]
         if let month { args += ["--month", month] }
-        owner.lab.run(args) { result in
+        pending += 2
+        lab.run(args) { result in
+            self.pending = max(0, self.pending - 1)
             switch result {
             case .success(let data):
                 PanelKit.setText(data["text"] as? String ?? "", in: self.summary)
@@ -82,11 +94,13 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
                 self.monthMenu.addItems(withTitles: self.months)
                 if let selected = data["month"] as? String { self.monthMenu.selectItem(withTitle: selected) }
                 self.monthMenu.isEnabled = !self.months.isEmpty
+                self.loaded = true
             case .failure(let error):
                 self.say(error.localizedDescription)
             }
         }
-        owner.lab.run(["household", "benefits"]) { result in
+        lab.run(["household", "benefits"]) { result in
+            self.pending = max(0, self.pending - 1)
             if case .success(let data) = result {
                 PanelKit.setText(data["text"] as? String ?? "", in: self.benefits)
                 self.profile = data["profile"] as? [String: Any] ?? [:]
@@ -128,7 +142,7 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
             guard response == .alertFirstButtonReturn else { return }
             var args = ["household", "import", "--file", url.path, "--account", account.stringValue]
             if positive.state == .on { args.append("--spending-positive") }
-            self.owner.lab.run(args) { result in
+            self.lab.run(args) { result in
                 switch result {
                 case .success(let data): self.say(data["message"] as? String ?? "Imported.")
                 case .failure(let error): self.say(error.localizedDescription)
@@ -153,8 +167,8 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
         let earnings = PanelKit.field(money("monthly_work_earnings"), label: "Work earnings per month, before tax")
         let alert = NSAlert()
         alert.messageText = "Benefits Settings"
-        alert.informativeText = "These answers stay on this Mac. They only change the benefits check and the "
-            + "Planner's warnings. Leave the amounts blank if you prefer."
+        alert.informativeText = "These answers stay on this Mac. They only change the benefits check. "
+            + "Leave the amounts blank if you prefer."
         alert.accessoryView = PanelKit.form([("", ssi), ("", ssdi), ("", medicaid), ("", able), ("", couple),
                                              ("", blind),
                                              ("Money in bank accounts and investments, not counting ABLE", resources),
@@ -172,7 +186,7 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
             }
             args += ["--set", "countable_resources=\(resources.stringValue)",
                      "--set", "monthly_work_earnings=\(earnings.stringValue)"]
-            self.owner.lab.run(args) { result in
+            self.lab.run(args) { result in
                 switch result {
                 case .success(let data): self.say(data["message"] as? String ?? "Saved.")
                 case .failure(let error): self.say(error.localizedDescription)
@@ -202,7 +216,7 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
         alert.window.initialFirstResponder = category
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn, let name = category.titleOfSelectedItem else { return }
-            self.owner.lab.run(["household", "budget", "--category", name, "--amount", amount.stringValue]) { result in
+            self.lab.run(["household", "budget", "--category", name, "--amount", amount.stringValue]) { result in
                 switch result {
                 case .success(let data): self.say(data["message"] as? String ?? "Saved.")
                 case .failure(let error): self.say(error.localizedDescription)
@@ -227,8 +241,8 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
         alert.window.initialFirstResponder = pattern
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
-            self.owner.lab.run(["household", "rule", "--pattern", pattern.stringValue,
-                                "--category", category.stringValue]) { result in
+            self.lab.run(["household", "rule", "--pattern", pattern.stringValue,
+                          "--category", category.stringValue]) { result in
                 switch result {
                 case .success(let data): self.say(data["message"] as? String ?? "Saved.")
                 case .failure(let error): self.say(error.localizedDescription)
@@ -238,5 +252,5 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    @objc func speakSummary() { owner.speech.speak(summary.string + "\n\n" + benefits.string) }
+    @objc func speakSummary() { speech.speak(summary.string + "\n\n" + benefits.string) }
 }

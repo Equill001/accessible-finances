@@ -12,7 +12,9 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
+import sqlite3
 import urllib.request
 
 from finance_lab.household import money, parse_spoken_amount
@@ -536,39 +538,70 @@ def consent_record(state, plan, text):
                              if t["who"] == "planner" or t["text"]]}
 
 
-# --- Storage (in the household database, never in experiment exports) ------------------
+# --- Storage (isolated from personal household.sqlite3 and never in experiment exports) ---
 
-def save(household, state, session_id=None):
+DEFAULT_PLANNER_PATH = Path.home() / "Library/Application Support/Accessible Finances/Experiments/planner.sqlite3"
+
+
+class PlannerStore:
+    """Standalone SQLite store for planner sessions, isolated from household.sqlite3."""
+
+    def __init__(self, path=DEFAULT_PLANNER_PATH):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=10)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS planner ("
+            "id INTEGER PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL, state TEXT NOT NULL)"
+        )
+
+    def close(self):
+        self.db.close()
+
+
+def _ensure_table(store):
+    store.db.execute(
+        "CREATE TABLE IF NOT EXISTS planner ("
+        "id INTEGER PRIMARY KEY, created TEXT NOT NULL, updated TEXT NOT NULL, state TEXT NOT NULL)"
+    )
+
+
+def save(store, state, session_id=None):
+    _ensure_table(store)
     stored = json.dumps(state, ensure_ascii=False)
-    with household.db:
+    with store.db:
         if session_id is None:
-            return household.db.execute("INSERT INTO planner(created, updated, state) VALUES(?,?,?)",
-                                        (now(), now(), stored)).lastrowid
-        household.db.execute("UPDATE planner SET updated=?, state=? WHERE id=?", (now(), stored, session_id))
+            return store.db.execute("INSERT INTO planner(created, updated, state) VALUES(?,?,?)",
+                                    (now(), now(), stored)).lastrowid
+        store.db.execute("UPDATE planner SET updated=?, state=? WHERE id=?", (now(), stored, session_id))
     return session_id
 
 
-def load(household, session_id):
-    row = household.db.execute("SELECT state FROM planner WHERE id=?", (session_id,)).fetchone()
+def load(store, session_id):
+    _ensure_table(store)
+    row = store.db.execute("SELECT state FROM planner WHERE id=?", (session_id,)).fetchone()
     if row is None:
         raise ValueError("That planner conversation was not found. Start a new one.")
     return json.loads(row["state"])
 
 
-def start(household, ai_mode="auto", ai=None):
-    state = new_state(ai_mode, household.profile())
+def start(store, ai_mode="auto", ai=None, profile=None):
+    if profile is None and hasattr(store, "profile"):
+        profile = store.profile()
+    state = new_state(ai_mode, profile)
     model = None
     if ai_mode != "off" and ai is not None:
         model = ai.choose()
     state["model"] = model
     reply = opening(state, model)
     state["transcript"].append({"who": "planner", "text": reply, "at": now()})
-    session_id = save(household, state)
+    session_id = save(store, state)
     return {"id": session_id, "reply": reply, "step": state["step"], "ready": False, "model": model}
 
 
-def say(household, session_id, text, ai=None, lab=None):
-    state = load(household, session_id)
+def say(store, session_id, text, ai=None, lab=None):
+    state = load(store, session_id)
     if ai is not None and state.get("model"):
         ai.model = state["model"]
     else:
@@ -577,20 +610,20 @@ def say(household, session_id, text, ai=None, lab=None):
     result = {"id": session_id, "step": state["step"], "ready": state["step"] == "review"}
     if reply == "CONFIRMED":
         state["transcript"][-1]["text"] = "Confirmed. Starting the agent."
-        save(household, state, session_id)
+        save(store, state, session_id)
         if lab is None:
             return {**result, "reply": "Choose Start Agent to begin.", "confirmed": True}
-        return {**result, **accept(household, lab, session_id, text), "confirmed": True}
-    if state["step"] == "review" and "benefits" in state["answers"]:
-        household.set_profile(**state["answers"]["benefits"])
-    save(household, state, session_id)
+        return {**result, **accept(store, lab, session_id, text), "confirmed": True}
+    if state["step"] == "review" and "benefits" in state["answers"] and hasattr(store, "set_profile"):
+        store.set_profile(**state["answers"]["benefits"])
+    save(store, state, session_id)
     return {**result, "reply": reply}
 
 
-def accept(household, lab, session_id, confirmation):
+def accept(store, lab, session_id, confirmation):
     if not CONFIRM.search(confirmation or ""):
         raise ValueError("To start the agent, confirm with the words I understand.")
-    state = load(household, session_id)
+    state = load(store, session_id)
     if state.get("agent"):
         raise ValueError("This plan already started its agent.")
     plan = plan_of(state)
@@ -605,7 +638,7 @@ def accept(household, lab, session_id, confirmation):
     lab.set_status(agent, "running")
     state["agent"] = agent
     state["transcript"].append({"who": "planner", "text": f"Started agent {agent}.", "at": now()})
-    save(household, state, session_id)
+    save(store, state, session_id)
     where = ("Switch to Live Public Prices, Command-8, to see it." if plan["source"] == "live"
              else "Switch to Practice Data, Command-7, and press Shift-Command-R to run the practice series.")
     return {"reply": f"Started agent {agent}, {plan['name']}, with your consent recorded. {where}",

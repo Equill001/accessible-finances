@@ -191,6 +191,12 @@ def parse_args():
                         default=Path(os.environ.get("ACCESSIBLE_FINANCES_HOUSEHOLD", household.DEFAULT_PATH)))
     parser.add_argument("--core-state", type=Path, help=argparse.SUPPRESS,
                         default=Path(os.environ.get("ACCESSIBLE_FINANCES_CORE_STATE", BASE)))
+    parser.add_argument("--planner-db", type=Path, help=argparse.SUPPRESS,
+                        default=Path(os.environ["ACCESSIBLE_FINANCES_PLANNER_DB"])
+                        if os.environ.get("ACCESSIBLE_FINANCES_PLANNER_DB") else None)
+    parser.add_argument("--app-id", choices=["accessible-finances", "accessible-budget"],
+                        default=os.environ.get("ACCESSIBLE_FINANCES_APP_ID", "accessible-finances"),
+                        help=argparse.SUPPRESS)
     subs = parser.add_subparsers(dest="command", required=True)
     for name in ("status", "create", "compare", "tick"):
         cmd = subs.add_parser(name, help={
@@ -365,27 +371,29 @@ def run_recorder(args):
 
 
 def run_planner(args):
-    home = household.Household(args.household)
+    planner_db = args.planner_db or (Path(args.database).parent / "planner.sqlite3")
+    store = planner.PlannerStore(planner_db)
     try:
         ai = planner.LocalAI() if args.ai == "auto" else None
         if args.action == "start":
-            return planner.start(home, args.ai, ai)
+            profile = household.read_profile_readonly(args.household)
+            return planner.start(store, args.ai, ai, profile=profile)
         if args.id is None:
             raise ValueError("Give the conversation number with --id.")
         if args.action == "show":
-            state = planner.load(home, args.id)
+            state = planner.load(store, args.id)
             text = "\n\n".join(("You: " if t["who"] == "you" else "Planner: ") + t["text"] for t in state["transcript"])
             return {"id": args.id, "step": state["step"], "ready": state["step"] == "review", "text": text,
                     "agent": state.get("agent")}
         lab = Lab(str(args.database))
         try:
             if args.action == "accept":
-                return planner.accept(home, lab, args.id, args.text)
-            return planner.say(home, args.id, args.text, ai, lab)
+                return planner.accept(store, lab, args.id, args.text)
+            return planner.say(store, args.id, args.text, ai, lab)
         finally:
             lab.close()
     finally:
-        home.close()
+        store.close()
 
 
 PROFILE_YES = {"yes": True, "y": True, "true": True, "on": True, "no": False, "n": False, "false": False, "off": False}
@@ -451,11 +459,12 @@ def run_core(args):
     from finance_lab import core
     if args.action == "connect":
         data = json.loads(sys.stdin.read(4096) or "{}")
-        return core.connect(data.get("token") if isinstance(data, dict) else None, args.core_state, args.socket)
+        return core.connect(data.get("token") if isinstance(data, dict) else None,
+                            args.core_state, args.socket, app_id=args.app_id)
     if args.action == "disconnect":
         return core.disconnect(args.core_state)
     result = core.discover(args.socket)
-    result.update({"activity": core.connection(args.core_state)})
+    result.update({"activity": core.connection(args.core_state, app_id=args.app_id, socket_path=args.socket)})
     return result
 
 
@@ -467,7 +476,8 @@ def report_to_core(args, started, error=None):
     name = args.command + (f"-{args.action}" if args.command in ("recorder", "planner", "household", "strategy")
                            else "")
     core.report(name, "failed" if error else "finished", (time.monotonic() - started) * 1000,
-                cause=type(error).__name__.lower() if error else "-", state=args.core_state)
+                cause=type(error).__name__.lower() if error else "-", state=args.core_state,
+                socket_path=getattr(args, "socket", None), app_id=args.app_id)
 
 
 def main():

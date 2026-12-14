@@ -105,3 +105,47 @@ class CoreActivityTests(unittest.TestCase):
         self.assertFalse(core.report("tick", "finished", 1, state=self.state, socket_path=self.state / "nope.sock"))
         self.assertFalse(json.loads(self.lab("core", "disconnect").stdout)["connected"])
         self.assertFalse(core.report("tick", "finished", 1, state=self.state, socket_path=self.socket))
+
+    def test_suite_token_fallback_and_manual_precedence(self):
+        from finance_lab import core
+        suite_dir = self.core_state / "suite-tokens"
+        suite_dir.mkdir(mode=0o700, exist_ok=True)
+        fin_token = self.core("grant-app", "accessible-finances").stdout.splitlines()[-1]
+        budget_token = self.core("grant-app", "accessible-budget").stdout.splitlines()[-1]
+        (suite_dir / "accessible-finances.token").write_text(fin_token + "\n", encoding="ascii")
+        (suite_dir / "accessible-finances.token").chmod(0o600)
+        (suite_dir / "accessible-budget.token").write_text(budget_token + "\n", encoding="ascii")
+        (suite_dir / "accessible-budget.token").chmod(0o600)
+
+        # Fallback works for both apps when core-activity.token is absent.
+        status_fin = json.loads(self.lab("--app-id", "accessible-finances", "core", "status",
+                                         "--socket", str(self.socket)).stdout)
+        self.assertTrue(status_fin["activity"]["connected"])
+        self.assertEqual(status_fin["activity"]["source"], "suite")
+        status_budget = json.loads(self.lab("--app-id", "accessible-budget", "core", "status",
+                                            "--socket", str(self.socket)).stdout)
+        self.assertTrue(status_budget["activity"]["connected"])
+        self.assertEqual(status_budget["activity"]["source"], "suite")
+
+        self.assertTrue(core.report("status", "finished", 4, state=self.state, socket_path=self.socket,
+                                    app_id="accessible-finances"))
+        self.assertTrue(core.report("household-summary", "finished", 7, state=self.state, socket_path=self.socket,
+                                    app_id="accessible-budget"))
+        listed = self.core("app-activity").stdout
+        self.assertIn("accessible-finances. status finished after 4 ms.", listed)
+        self.assertIn("accessible-budget. household-summary finished after 7 ms.", listed)
+
+        # Manual core-activity.token takes precedence over suite-tokens.
+        (self.state).mkdir(parents=True, exist_ok=True, mode=0o700)
+        manual_file = self.state / core.TOKEN_FILE
+        manual_file.write_text(self.token + "\n", encoding="ascii")
+        manual_file.chmod(0o600)
+        status_manual = json.loads(self.lab("--app-id", "accessible-budget", "core", "status",
+                                            "--socket", str(self.socket)).stdout)
+        self.assertEqual(status_manual["activity"]["source"], "manual")
+
+        # Insecure suite token permissions are ignored.
+        manual_file.unlink()
+        (suite_dir / "accessible-budget.token").chmod(0o644)
+        self.assertFalse(core.report("household-summary", "finished", 2, state=self.state, socket_path=self.socket,
+                                     app_id="accessible-budget"))

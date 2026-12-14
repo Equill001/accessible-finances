@@ -15,14 +15,14 @@ final class PlannerWindow: NSObject, NSWindowDelegate {
     lazy var speakButton = PanelKit.button("Speak Last Reply", self, #selector(speakLast))
     lazy var restartButton = PanelKit.button("New Conversation", self, #selector(newConversation))
 
-    private unowned let owner: FinanceWindow
+    private unowned let owner: LabHost
     private(set) var sessionID: Int?
     private(set) var ready = false
     private(set) var busy = false
     private(set) var lastReply = ""
     private var lines: [String] = []
 
-    init(owner: FinanceWindow) {
+    init(owner: LabHost) {
         self.owner = owner
         super.init()
         build()

@@ -1,23 +1,57 @@
 #!/bin/bash
-# Build the signed local Mac app. Prints the app's location when done.
+# Build signed Accessible Finances.app and Accessible Budget.app against suite-shared.
+# When building normally (without ACCESSIBLE_FINANCES_BUILD_DIR or smoke-test mode), installs both into ~/Applications.
 set -eu
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-build_dir="${ACCESSIBLE_FINANCES_BUILD_DIR:-$HOME/Library/Application Support/Accessible Finances/Build}"
+shared="$(cd "$repo/../suite-shared" && pwd)"
+default_build_dir="$HOME/Library/Application Support/Accessible Finances/Build"
+build_dir="${ACCESSIBLE_FINANCES_BUILD_DIR:-$default_build_dir}"
 app="$build_dir/Accessible Finances.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/finance_lab"
 cp "$repo/mac/Info.plist" "$app/Contents/Info.plist"
 cp "$repo/lab.py" "$app/Contents/Resources/lab.py"
 cp "$repo"/finance_lab/*.py "$app/Contents/Resources/finance_lab/"
-sources=("$repo/mac/FinanceSpeech.swift" "$repo/mac/PanelKit.swift" "$repo/mac/PlannerWindow.swift" "$repo/mac/StrategyWindow.swift"
-         "$repo/mac/HouseholdWindow.swift" "$repo/mac/FinanceWindow.swift" "$repo/mac/main.swift")
+sources=(
+    "$shared/SuiteSpeech.swift"
+    "$repo/mac/PanelKit.swift"
+    "$repo/mac/PlannerWindow.swift"
+    "$repo/mac/StrategyWindow.swift"
+    "$repo/mac/FinanceWindow.swift"
+    "$repo/mac/main.swift"
+)
 if [ "${ACCESSIBLE_FINANCES_SMOKE_TEST:-0}" = "1" ]; then
     sources+=(-D SMOKE_TEST "$repo/mac/SmokeTest.swift")
 fi
 appearance_object="$(mktemp /tmp/finances-appearance.XXXXXX)"
 trap 'rm -f "$appearance_object"' EXIT
-xcrun clang -fobjc-arc -c "$repo/mac/ArchiveAppearance.m" -o "$appearance_object"
-xcrun swiftc -swift-version 5 -O -import-objc-header "$repo/mac/ArchiveAppearance.h" "${sources[@]}" "$appearance_object" \
+xcrun clang -fobjc-arc -c "$shared/ArchiveAppearance.m" -o "$appearance_object"
+xcrun swiftc -swift-version 5 -O -import-objc-header "$shared/ArchiveAppearance.h" "${sources[@]}" "$appearance_object" \
     -o "$app/Contents/MacOS/AccessibleFinances"
-codesign --force --sign - "$app"
-printf '%s\n' "$app"
+"$shared/signing.sh" --sign "$app" org.accessible-finances.lab
+
+budget_app="$("$repo/mac/build_budget.sh")"
+
+install_app() {
+    local src="$1"
+    local install_dir="$2"
+    local dest="$install_dir/$(basename "$src")"
+    mkdir -p "$install_dir"
+    local stage
+    stage="$(mktemp -d "$install_dir/.install.XXXXXX")"
+    cp -R "$src" "$stage/$(basename "$src")"
+    rm -rf "$dest"
+    mv "$stage/$(basename "$src")" "$dest"
+    rmdir "$stage"
+    codesign --verify --strict "$dest"
+    printf '%s\n' "$dest"
+}
+
+if [ "${ACCESSIBLE_FINANCES_SMOKE_TEST:-0}" != "1" ] && [ "${ACCESSIBLE_FINANCES_SKIP_INSTALL:-0}" != "1" ] && [ "$build_dir" = "$default_build_dir" ]; then
+    install_dir="${ACCESSIBLE_FINANCES_INSTALL_DIR:-$HOME/Applications}"
+    install_app "$app" "$install_dir"
+    install_app "$budget_app" "$install_dir"
+else
+    printf '%s\n' "$app"
+    printf '%s\n' "$budget_app"
+fi

@@ -138,3 +138,9 @@ The default experiment file is `~/Library/Application Support/Accessible Finance
   reminder (set per user in the private household file, never in the repo), method section draft in paper/METHODS.md, GitHub repository made public
   (github.com/Equill001/accessible-finances). The newest work is on branch claude/restore-market-data;
   main has not been updated.
+
+## December 13, 2026 — approved E1 recorder resumption
+
+The existing 60-second login job was unloaded. After the owner's explicit approval, refreshed the installed recorder status code from finance_lab/recorder.py, loaded the existing job and checked that observation counts increased in the same database. See EXPERIMENT_REGISTRY.md for the 46-hour, 34-minute, 18-second interval from observation 1,296 to 1,297. No observations were fabricated. Simulation only. Public data sources, strategy rules and balances were left alone.
+
+The signed Core service now preserves a narrowly granted app credential across startup and pause. All 107 Finances tests passed. Kept the current development branch and the existing staged planner test intact. No merge, commit or push.

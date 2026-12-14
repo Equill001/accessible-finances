@@ -1,76 +1,5 @@
 import AppKit
 
-/// Read-only text area where Tab moves focus instead of inserting a tab.
-final class ReadingTextView: NSTextView {
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 48 && event.modifierFlags.intersection([.control, .option, .command]).isEmpty {
-            if event.modifierFlags.contains(.shift) {
-                window?.selectPreviousKeyView(self)
-            } else {
-                window?.selectNextKeyView(self)
-            }
-            return
-        }
-        super.keyDown(with: event)
-    }
-}
-
-struct LabError: LocalizedError {
-    let message: String
-    var errorDescription: String? { message }
-}
-
-/// Runs the bundled Python laboratory (`lab.py --json`). All accounting stays in Python.
-final class LabBridge {
-    private let queue = DispatchQueue(label: "org.accessible-finances.lab")
-    var database: String
-
-    init(database: String) { self.database = database }
-
-    func run(_ args: [String], input: Data? = nil, completion: @escaping (Result<[String: Any], Error>) -> Void) {
-        let database = self.database
-        queue.async {
-            let result = Result { () -> [String: Any] in
-                guard let script = Bundle.main.url(forResource: "lab", withExtension: "py") else {
-                    throw LabError(message: "The app is missing its bundled laboratory script.")
-                }
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                // -I: ignore the user's Python environment. -B: never write into the signed app bundle.
-                var options = ["--database", database, "--json"]
-                if let state = ProcessInfo.processInfo.environment["ACCESSIBLE_FINANCES_RECORDER_STATE"] {
-                    options += ["--recorder-state", state]  // tests use a disposable recorder folder
-                }
-                process.arguments = ["-I", "-B", script.path] + options + args
-                let output = Pipe(), errors = Pipe()
-                process.standardOutput = output
-                process.standardError = errors
-                let feed = Pipe()
-                process.standardInput = feed
-                try process.run()
-                if let input { feed.fileHandleForWriting.write(input) }
-                try? feed.fileHandleForWriting.close()
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let problem = errors.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                guard process.terminationStatus == 0 else {
-                    if let reply = try? JSONSerialization.jsonObject(with: problem) as? [String: Any],
-                       let message = reply["error"] as? String {
-                        throw LabError(message: message)
-                    }
-                    let text = String(decoding: problem, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    throw LabError(message: text.isEmpty ? "The laboratory stopped unexpectedly." : text)
-                }
-                guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                    throw LabError(message: "The laboratory returned an unreadable reply.")
-                }
-                return reply
-            }
-            DispatchQueue.main.async { completion(result) }
-        }
-    }
-}
-
 /// One market source the window can show.
 private struct Source {
     let key: String
@@ -93,7 +22,7 @@ private let groups: [(key: String, title: String)] = [
     ("passive", "Benchmark holding Bitcoin"),
 ]
 
-final class FinanceWindow: NSObject, NSApplicationDelegate {
+final class FinanceWindow: NSObject, NSApplicationDelegate, LabHost {
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: 960, height: 820),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -113,7 +42,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     lazy var controlsButton = button("Agent Controls…", #selector(agentControls))
     lazy var pauseAllButton = button("Pause All Agents", #selector(pauseAll))
     lazy var exportButton = button("Export Results…", #selector(exportResults))
-    lazy var speech = FinanceSpeech()
+    lazy var speech = SuiteSpeech(appName: "Accessible Finances")
 
     let lab: LabBridge
     private var pending = 0
@@ -126,7 +55,6 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     private(set) var recorderSummary = "Background recorder status unknown."
     private var recorderInfo: [String: Any] = [:]
     lazy var planner = PlannerWindow(owner: self)
-    lazy var household = HouseholdWindow(owner: self)
     lazy var strategy = StrategyWindow(owner: self)
 
     static let experimentsFolder = FileManager.default.homeDirectoryForCurrentUser
@@ -137,7 +65,8 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         let environment = ProcessInfo.processInfo.environment
         let saved = UserDefaults.standard.string(forKey: Self.experimentKey)
         let fallback = Self.experimentsFolder.appendingPathComponent("First experiment.sqlite3").path
-        lab = LabBridge(database: environment["ACCESSIBLE_FINANCES_DATABASE"] ?? saved ?? fallback)
+        lab = LabBridge(database: environment["ACCESSIBLE_FINANCES_DATABASE"] ?? saved ?? fallback,
+                        appId: "accessible-finances")
         super.init()
     }
 
@@ -331,11 +260,6 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
             ("-", nil, "", cmd),
             ("Background Recorder…", #selector(backgroundRecorder), "b", cmd),
             ("Check Accessibility Core", #selector(checkCore), "", cmd),
-            ("Connect to Accessibility Core…", #selector(connectCore), "", cmd),
-            ("Stop Sending Activity to Core", #selector(disconnectCore), "", cmd),
-        ])
-        menu("Household", [
-            ("Household Budget and Benefits…", #selector(openHousehold), "h", shiftCmd),
         ])
         menu("View", [
             ("Larger Interface Size", #selector(largerText), "=", cmd),
@@ -884,51 +808,23 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         lab.run(["core"]) { result in
             switch result {
             case .success(let reply):
-                var message = reply["message"] as? String ?? ""
-                if let capabilities = reply["capabilities"] as? [String], !capabilities.isEmpty {
-                    message += " Capabilities: \(capabilities.joined(separator: ", "))."
+                var parts: [String] = []
+                if let message = reply["message"] as? String, !message.isEmpty {
+                    parts.append(message)
                 }
-                self.announce(message)
+                if let activity = reply["activity"] as? [String: Any],
+                   let activityMessage = activity["message"] as? String, !activityMessage.isEmpty {
+                    parts.append(activityMessage)
+                }
+                if let capabilities = reply["capabilities"] as? [String], !capabilities.isEmpty {
+                    parts.append("Capabilities: \(capabilities.joined(separator: ", ")).")
+                }
+                self.announce(parts.joined(separator: " "))
             case .failure(let error):
                 self.announce("Accessibility Core check failed. \(error.localizedDescription)")
             }
         }
     }
-
-    @objc func connectCore() {
-        guard window.attachedSheet == nil else { return }
-        lab.run(["core", "status"]) { result in
-            let connected = ((try? result.get())?["activity"] as? [String: Any])?["connected"] as? Bool == true
-            let token = PanelKit.field("", label: "Connection token from Accessibility Core", secure: true)
-            let alert = NSAlert()
-            alert.messageText = "Connect to Accessibility Core"
-            alert.informativeText = (connected ? "Finances is sending its activity log to Core. " : "")
-                + "In Accessibility Core, choose Core → Connect Accessible Finances…, copy the token, and paste it "
-                + "here. Finances then sends Core its activity log: times, actions, outcomes and error types. It never "
-                + "sends amounts, prices or experiment details. Finances keeps working if Core is off."
-            alert.accessoryView = PanelKit.form([("Connection token", token)])
-            alert.addButton(withTitle: "Connect")
-            if connected { alert.addButton(withTitle: "Disconnect") }
-            alert.addButton(withTitle: "Cancel")
-            ArchiveAppearance.styleSheet(alert.window)
-            alert.window.initialFirstResponder = token
-            alert.beginSheetModal(for: self.window) { response in
-                if response == .alertFirstButtonReturn {
-                    let payload = try? JSONSerialization.data(withJSONObject: ["token": token.stringValue])
-                    self.lab.run(["core", "connect"], input: payload) { result in
-                        switch result {
-                        case .success(let reply): self.announce(reply["message"] as? String ?? "Connected.")
-                        case .failure(let error): self.announce(error.localizedDescription)
-                        }
-                    }
-                } else if connected && response == .alertSecondButtonReturn {
-                    self.perform(["core", "disconnect"])
-                }
-            }
-        }
-    }
-
-    @objc func disconnectCore() { perform(["core", "disconnect"]) }
 
     /// Read the registered verdict aloud-ready: full text in a sheet, with a Speak button.
     @objc func judgeExperiment() {
@@ -1000,7 +896,6 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
     }
 
     @objc func openPlanner() { planner.show() }
-    @objc func openHousehold() { household.show() }
     @objc func openStrategy() { strategy.show() }
 
     /// Called by the Planner window after an agent starts: show that agent's source.
@@ -1048,7 +943,7 @@ final class FinanceWindow: NSObject, NSApplicationDelegate {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.messageText = "Interface Size"
-        alert.informativeText = "Set the text size shared by Accessible Finances, Accessibility Core and Accessible Archive."
+        alert.informativeText = "Set the text size shared by Accessible Finances, Accessible Budget, Accessibility Core and Accessible Archive."
         alert.accessoryView = ArchiveAppearance.sizeControl()
         alert.addButton(withTitle: "Done")
         ArchiveAppearance.styleSheet(alert.window)
