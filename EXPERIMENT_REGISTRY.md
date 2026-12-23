@@ -67,6 +67,19 @@ replication. The staged plan beyond E1 is in [RESEARCH_PROTOCOL.md](RESEARCH_PRO
 
 **Status.** Started 2026-12-11 at 07:40 UTC with code at commit 68de84b: seven agents at $25 each on live prices, background recorder every 60 seconds. The protocol's OSF posting has not been done yet; this git history is the timestamped record until then.
 
+## E1 observation gap, documented December 13, 2026
+
+The last stored success before the interruption was observation 1,296 at
+2026-12-12 06:14:02 UTC. The login job was unloaded when inspected.
+With the director's approval, recording resumed on the same database at
+2026-12-14 04:48:20 UTC (December 13 at 10:48 PM Central) with observation
+1,297. The interval between observations was 46 hours, 34 minutes and 18 seconds.
+The recorder upgrade added a stall warning to status reporting. The public data
+sources, 60-second schedule and simulation rules are unchanged.
+No observations were filled in. Report this interruption when evaluating
+coverage, quote freshness and the two time periods. Do not treat it as
+continuous observation or count missing time as evidence of market behavior.
+
 ## E0. Momentum on synthetic practice data (2026-12-10)
 
 This is a demonstration only, not evidence. On the 48-frame synthetic series, every momentum

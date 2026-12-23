@@ -148,3 +148,12 @@ The default experiment file is `~/Library/Application Support/Accessible Finance
   Finances-to-Core activity test also runs on Linux. All 106 tests pass there with Core checked out beside Finances.
 - The project folder was renamed on 2026-12-10 to remove the trailing space after "Codex projects".
   Reinstall the background recorder after updating the code, because it runs its own copy.
+
+## Notes copied from the Mac snapshot (pull request 3), added 2026-12-23
+
+- E1 has a recording gap of 46 hours, 34 minutes and 18 seconds. The recorder's login job was found
+  unloaded, and with the director's approval recording resumed on 2026-12-14 at 04:48:20 UTC in the
+  same database. No observations were filled in. See EXPERIMENT_REGISTRY.md.
+- These notes, and a test for how the Planner reads market names, are the only parts taken from pull
+  request 3. Its risk guardrails, separate Budget app, Planner storage change and Core pairing change
+  are not included, because each needs more work first.
