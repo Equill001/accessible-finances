@@ -8,6 +8,7 @@ import csv
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
+import html
 import io
 import json
 from pathlib import Path
@@ -227,7 +228,7 @@ class Household:
         body = rows[header_at + 1:]
         if len(body) > MAX_ROWS:
             raise ValueError("That statement has more than 100,000 rows. Export a shorter date range.")
-        added = duplicates = unreadable = 0
+        unreadable = 0
         seen = {}
         stamp = datetime.now().isoformat(timespec="seconds")
         parsed = []
@@ -252,6 +253,10 @@ class Household:
             fingerprint = hashlib.sha256(json.dumps([*key, seen[key]]).encode()).hexdigest()
             parsed.append((day.isoformat(), description, str(amount), self.categorize(description, amount),
                            account, fingerprint, stamp))
+        return self._store(parsed, unreadable, account)
+
+    def _store(self, parsed, unreadable, account):
+        added = duplicates = 0
         with self.db:
             for values in parsed:
                 cursor = self.db.execute("""INSERT OR IGNORE INTO transactions
@@ -262,6 +267,67 @@ class Household:
                 else:
                     duplicates += 1
         return self._import_report(parsed, added, duplicates, unreadable, account)
+
+    def import_statement(self, path, account="Checking", spending_positive=False):
+        """Import a CSV, OFX or QFX statement, chosen by the file's contents."""
+        path = Path(path)
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError("That file is larger than 20 MB. Export a shorter date range from your bank.")
+        head = path.read_bytes()[:4096].decode("latin-1").upper()
+        if "OFXHEADER" in head or "<OFX>" in head or path.suffix.lower() in (".ofx", ".qfx"):
+            return self.import_ofx(path, account)
+        return self.import_csv(path, account, spending_positive)
+
+    def import_ofx(self, path, account="Checking"):
+        """Read an OFX or QFX (Quicken) statement, version 1 (SGML) or 2 (XML).
+
+        Only the transaction list is read. Account numbers and sign-on details in the
+        file are ignored and never stored. OFX amounts are already signed: money out is negative.
+        """
+        path = Path(path)
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError("That file is larger than 20 MB. Export a shorter date range from your bank.")
+        text = path.read_bytes().decode("utf-8", errors="replace")
+        account = (account or "Checking").strip()[:40] or "Checking"
+        blocks = re.findall(r"<STMTTRN>(.*?)(?=</STMTTRN>|<STMTTRN>|</BANKTRANLIST>|$)", text,
+                            flags=re.IGNORECASE | re.DOTALL)
+        if not blocks:
+            raise ValueError("No transactions were found in that OFX or QFX file. "
+                             "Download the statement again from your bank as Quicken or OFX.")
+        if len(blocks) > MAX_ROWS:
+            raise ValueError("That statement has more than 100,000 rows. Export a shorter date range.")
+
+        def field(block, name):
+            match = re.search(r"<%s>([^<\r\n]*)" % name, block, flags=re.IGNORECASE)
+            return html.unescape(match.group(1).strip()) if match else ""
+
+        unreadable = 0
+        seen = {}
+        stamp = datetime.now().isoformat(timespec="seconds")
+        parsed = []
+        for block in blocks:
+            posted = field(block, "DTPOSTED")[:8]
+            try:
+                day = datetime.strptime(posted, "%Y%m%d").date()
+            except ValueError:
+                day = None
+            amount = parse_money(field(block, "TRNAMT"))
+            name, memo = field(block, "NAME"), field(block, "MEMO")
+            description = " ".join((name if name else memo).split())[:200]
+            if day is None or amount is None or not description:
+                unreadable += 1
+                continue
+            bank_id = field(block, "FITID")[:80]
+            key = (account, day.isoformat(), str(amount), description.lower())
+            if bank_id:
+                identity = [*key, "fitid", bank_id]
+            else:
+                seen[key] = seen.get(key, 0) + 1
+                identity = [*key, seen[key]]
+            fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            parsed.append((day.isoformat(), description, str(amount), self.categorize(description, amount),
+                           account, fingerprint, stamp))
+        return self._store(parsed, unreadable, account)
 
     def _import_report(self, parsed, added, duplicates, unreadable, account):
         if not parsed:
