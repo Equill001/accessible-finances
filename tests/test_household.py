@@ -122,6 +122,19 @@ class HouseholdTests(unittest.TestCase):
             self.home.set_profile(ssi="maybe")
 
 
+class ReadMarketsTests(unittest.TestCase):
+    def test_reads_bitcoin_prediction_both_or_neither(self):
+        for words, expected in (
+                ("I want to invest in Bitcoin", "bitcoin"), ("BTC is my choice", "bitcoin"),
+                ("crypto currency", "bitcoin"), ("I want to bet on an event", "prediction"),
+                ("Kalshi prediction market", "prediction"), ("contract event", "prediction"),
+                ("I want to invest in both Bitcoin and events", "both"),
+                ("I want to use both crypto and prediction markets", "both"),
+                ("I want to save money", None)):
+            with self.subTest(words=words):
+                self.assertEqual(planner.read_markets(words), expected)
+
+
 class PlannerTests(unittest.TestCase):
     def setUp(self):
         self.home, self.lab = Household(":memory:"), Lab(":memory:")
