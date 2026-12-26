@@ -329,9 +329,7 @@ def perform(lab, args):
         files = lab.export(args.directory)
         return {"message": f"Exported {len(files)} files to {args.directory}.", "files": [str(f) for f in files]}
     if args.command == "replay":
-        frames = list(replay_frames(args.file))
-        if not frames:
-            raise ValueError("Recording contains no observations.")
+        frames = args.frames
         lab.create_comparison(args.capital, source="replay", strategy=args.strategy)
         for frame in frames:
             lab.step(frame)
@@ -496,9 +494,17 @@ def main():
         else:
             args.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             if args.command == "replay":
+                # Read and check the recording first, so a bad one leaves no empty database behind.
+                args.frames = list(replay_frames(args.file))
+                if not args.frames:
+                    raise ValueError("Recording contains no observations.")
                 # Reserve exclusively so a concurrent process cannot replace an existing run.
-                with args.database.open("xb"):
-                    pass
+                try:
+                    with args.database.open("xb"):
+                        pass
+                except FileExistsError:
+                    raise ValueError("That experiment file already exists. Replay needs a new --database "
+                                     "path, so it never overwrites earlier results.") from None
             lab = Lab(str(args.database))
             try:
                 result = perform(lab, args)
