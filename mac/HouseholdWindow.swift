@@ -102,8 +102,8 @@ final class HouseholdWindow: NSObject, NSWindowDelegate {
     @objc func importStatement() {
         guard window.attachedSheet == nil else { return }
         let panel = NSOpenPanel()
-        panel.message = "Choose a CSV statement downloaded from your bank's website."
-        panel.allowedContentTypes = [.commaSeparatedText, .plainText]
+        panel.message = "Choose a statement downloaded from your bank's website: CSV, OFX or QFX (Quicken)."
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText, .data]
         panel.allowsMultipleSelection = false
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }

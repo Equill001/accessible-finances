@@ -76,7 +76,11 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
 5. Core stage 2: ask Core which AI model to use (`models.route`) once Core offers it; until then the
    Planner picks from its own preference list or `ACCESSIBLE_FINANCES_MODEL`.
 6. Household: encrypt the household database at rest, recurring-bill reminders, a benefits-aware
-   savings plan, and other statement formats (OFX/QFX). Update `household.RULES` each January.
+   savings plan. OFX and QFX statement import was added on 2026-12-14 and corrected on
+   2026-12-26 after review: unnamed transactions are kept, switching between CSV and OFX does not double
+   matching purchases, and files with several accounts, another currency or bank corrections are refused
+   before anything is saved (113 tests pass in the cloud; still to test on the Mac with a real bank
+   download). Limit: a purchase whose wording differs between the CSV and OFX files is counted twice. Update `household.RULES` each January.
 
 ## Decisions made this session
 

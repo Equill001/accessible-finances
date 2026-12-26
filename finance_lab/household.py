@@ -4,10 +4,12 @@ Everything stays in a separate local database (never in experiment exports). Not
 connects to a bank: statements are CSV files the owner downloads and chooses to import.
 Benefit figures are general information with their source and year, not legal advice.
 """
+from collections import Counter
 import csv
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
+import html
 import io
 import json
 from pathlib import Path
@@ -227,8 +229,9 @@ class Household:
         body = rows[header_at + 1:]
         if len(body) > MAX_ROWS:
             raise ValueError("That statement has more than 100,000 rows. Export a shorter date range.")
-        added = duplicates = unreadable = 0
+        unreadable = 0
         seen = {}
+        stored = self._stored_counts(account)
         stamp = datetime.now().isoformat(timespec="seconds")
         parsed = []
         for row in body:
@@ -249,11 +252,28 @@ class Household:
                 continue
             key = (account, day.isoformat(), str(amount), description.lower())
             seen[key] = seen.get(key, 0) + 1  # identical purchases on one day are kept apart
-            fingerprint = hashlib.sha256(json.dumps([*key, seen[key]]).encode()).hexdigest()
+            fingerprint = None if seen[key] <= stored[key] else self._fingerprint(*key, seen[key])
             parsed.append((day.isoformat(), description, str(amount), self.categorize(description, amount),
                            account, fingerprint, stamp))
+        return self._store(parsed, unreadable, account)
+
+    @staticmethod
+    def _fingerprint(*identity):
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def _stored_counts(self, account):
+        """How many saved transactions share each account, date, amount and description."""
+        return Counter((account, row["date"], row["amount"], row["description"].lower()) for row in self.db.execute(
+            "SELECT date, amount, description FROM transactions WHERE account=?", (account,)))
+
+    def _store(self, parsed, unreadable, account):
+        """Save new transactions. A fingerprint of None marks one that is already saved."""
+        added = duplicates = 0
         with self.db:
             for values in parsed:
+                if values[5] is None:
+                    duplicates += 1
+                    continue
                 cursor = self.db.execute("""INSERT OR IGNORE INTO transactions
                     (date, description, amount, category, account, fingerprint, imported_at)
                     VALUES (?,?,?,?,?,?,?)""", values)
@@ -262,6 +282,99 @@ class Household:
                 else:
                     duplicates += 1
         return self._import_report(parsed, added, duplicates, unreadable, account)
+
+    def import_statement(self, path, account="Checking", spending_positive=False):
+        """Import a CSV, OFX or QFX statement, chosen by the file's contents."""
+        path = Path(path)
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError("That file is larger than 20 MB. Export a shorter date range from your bank.")
+        head = path.read_bytes()[:4096].decode("latin-1").upper()
+        if "OFXHEADER" in head or "<OFX>" in head or path.suffix.lower() in (".ofx", ".qfx"):
+            return self.import_ofx(path, account)
+        return self.import_csv(path, account, spending_positive)
+
+    def import_ofx(self, path, account="Checking"):
+        """Read an OFX or QFX (Quicken) statement, version 1 (SGML) or 2 (XML).
+
+        Only the transaction list is read. Account numbers and sign-on details in the
+        file are ignored and never stored. OFX amounts are already signed: money out is negative.
+        Files this reader cannot total correctly (several accounts, another currency, or bank
+        corrections) are refused before anything is saved.
+        """
+        path = Path(path)
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError("That file is larger than 20 MB. Export a shorter date range from your bank.")
+        data = path.read_bytes()
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # OFX 1 files are often Windows-1252
+            text = data.decode("cp1252", errors="replace")
+        account = (account or "Checking").strip()[:40] or "Checking"
+        blocks = re.findall(r"<STMTTRN>(.*?)(?=</STMTTRN>|<STMTTRN>|</BANKTRANLIST>|$)", text,
+                            flags=re.IGNORECASE | re.DOTALL)
+        if not blocks:
+            raise ValueError("No transactions were found in that OFX or QFX file. "
+                             "Download the statement again from your bank as Quicken or OFX.")
+        if len(blocks) > MAX_ROWS:
+            raise ValueError("That statement has more than 100,000 rows. Export a shorter date range.")
+
+        def field(block, name):
+            match = re.search(r"<%s>([^<]*)(</%s>)?" % (name, name), block, flags=re.IGNORECASE)
+            if not match:
+                return ""
+            # An unclosed OFX 1 value ends at the line break. A closed XML value may span lines.
+            value = match.group(1) if match.group(2) else match.group(1).split("\n")[0]
+            return html.unescape(value.strip())
+
+        if len(re.findall(r"<(?:CC)?STMTRS>", text, flags=re.IGNORECASE)) > 1:
+            raise ValueError("That file holds more than one account. Nothing was imported. "
+                             "Download each account separately, then import each file.")
+        currencies = re.findall(r"<CURDEF>\s*([A-Za-z]{3})", text, flags=re.IGNORECASE)
+        currencies += re.findall(r"<CURRENCY>.*?<CURSYM>\s*([A-Za-z]{3})", text, flags=re.IGNORECASE | re.DOTALL)
+        foreign = sorted({c.upper() for c in currencies} - {"USD"})
+        if foreign:
+            raise ValueError(f"That statement uses {', '.join(foreign)}, and totals here are in US dollars. "
+                             "Nothing was imported.")
+        if any(field(block, "CORRECTFITID") for block in blocks):
+            raise ValueError("That statement contains bank corrections to earlier transactions, which cannot be "
+                             "applied yet. Nothing was imported. Download the same dates as CSV instead.")
+
+        unreadable = 0
+        seen = {}
+        stored = self._stored_counts(account)
+        saved = {row[0] for row in self.db.execute("SELECT fingerprint FROM transactions WHERE account=?", (account,))}
+        stamp = datetime.now().isoformat(timespec="seconds")
+        parsed = []
+        for block in blocks:
+            try:
+                day = datetime.strptime(field(block, "DTPOSTED")[:8], "%Y%m%d").date()
+            except ValueError:
+                day = None
+            amount_text = field(block, "TRNAMT")
+            if "." not in amount_text:
+                amount_text = amount_text.replace(",", ".")  # OFX allows a comma as the decimal mark
+            amount = parse_money(amount_text)
+            if day is None or amount is None:
+                unreadable += 1
+                continue
+            check = field(block, "CHECKNUM")
+            description = " ".join((field(block, "NAME") or field(block, "MEMO") or (f"Check {check}" if check else "")
+                                    or field(block, "TRNTYPE").capitalize() or "No description").split())[:200]
+            key = (account, day.isoformat(), str(amount), description.lower())
+            seen[key] = seen.get(key, 0) + 1
+            bank_id = field(block, "FITID")
+            if bank_id:
+                # The payee name is left out: banks change it. Date and amount stay in, because
+                # some banks reuse an ID, and a real transaction must not be dropped.
+                fingerprint = self._fingerprint(account, "fitid", bank_id, day.isoformat(), str(amount))
+                first_version = self._fingerprint(*key, "fitid", bank_id[:80])
+                if first_version in saved or self._fingerprint(*key, seen[key]) in saved:
+                    fingerprint = None  # already saved, by the first OFX reader or from a CSV file
+            else:
+                fingerprint = None if seen[key] <= stored[key] else self._fingerprint(*key, seen[key])
+            parsed.append((day.isoformat(), description, str(amount), self.categorize(description, amount),
+                           account, fingerprint, stamp))
+        return self._store(parsed, unreadable, account)
 
     def _import_report(self, parsed, added, duplicates, unreadable, account):
         if not parsed:

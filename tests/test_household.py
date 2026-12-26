@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal as D
+import hashlib
 from pathlib import Path
 
 from finance_lab import briefing, household, planner, recorder
@@ -73,6 +74,115 @@ class HouseholdTests(unittest.TestCase):
         self.assertEqual(cats["RENT PAYMENT OCTOBER"], "Housing")
         self.assertEqual(cats["KROGER #123"], "Groceries")
         self.assertEqual(cats["TRANSFER TO SAVINGS"], "Transfers")
+
+    def test_ofx_version_1_and_qfx_import_without_storing_account_numbers(self):
+        # Synthetic statement in OFX 1 (SGML) form: leaf tags are not closed.
+        sgml = ("OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n\n<OFX><SIGNONMSGSRSV1><SONRS><FI><ORG>Test Bank"
+                "</FI></SONRS></SIGNONMSGSRSV1><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKACCTFROM>"
+                "<ACCTID>999988887777</BANKACCTFROM><BANKTRANLIST>"
+                "<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261103120000[-5:EST]<TRNAMT>943.00<FITID>A1"
+                "<NAME>SSA TREAS 310 XXSOC SEC</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261104<TRNAMT>-700.00<FITID>A2"
+                "<NAME>RENT PAYMENT<MEMO>October</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261105<TRNAMT>-12.50<FITID>A3"
+                "<NAME>KROGER #123</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261105<TRNAMT>-12.50<FITID>A4"
+                "<NAME>KROGER #123</STMTTRN>"
+                "<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>bad<TRNAMT>-1.00<FITID>A5<NAME>Broken</STMTTRN>"
+                "</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>\n")
+        qfx = Path(self.folder.name) / "statement.qfx"
+        qfx.write_text(sgml)
+        first = self.home.import_statement(qfx)
+        self.assertEqual((first["added"], first["unreadable"]), (4, 1))
+        self.assertIn("largest money out was $700.00 for RENT PAYMENT", first["message"])
+        again = self.home.import_statement(qfx)
+        self.assertEqual((again["added"], again["duplicates"]), (0, 4))
+        rows = list(self.home.db.execute("SELECT * FROM transactions ORDER BY date"))
+        self.assertEqual(rows[0]["category"], "Benefits income")
+        self.assertEqual(rows[0]["amount"], "943.00")
+        self.assertNotIn("999988887777", repr([tuple(r) for r in rows]))
+
+    def test_ofx_version_2_xml_and_csv_still_route_correctly(self):
+        xml = ('<?xml version="1.0"?><?OFX OFXHEADER="200" VERSION="220"?><OFX><BANKMSGSRSV1><STMTTRNRS>'
+               "<STMTRS><BANKTRANLIST><STMTTRN><DTPOSTED>20261110</DTPOSTED><TRNAMT>-4.25</TRNAMT>"
+               "<FITID>X1</FITID><NAME>Caf&amp;eacute; &amp; Bakery</NAME></STMTTRN></BANKTRANLIST>"
+               "</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>")
+        path = Path(self.folder.name) / "download.ofx"
+        path.write_text(xml)
+        result = self.home.import_statement(path, account="Card")
+        self.assertEqual(result["added"], 1)
+        row = self.home.db.execute("SELECT * FROM transactions").fetchone()
+        self.assertEqual((row["date"], row["amount"], row["account"]), ("2026-11-10", "-4.25", "Card"))
+        self.assertEqual(row["description"], "Caf&eacute; & Bakery")
+        self.assertEqual(self.home.import_statement(self.csv)["added"], 11)
+        empty = Path(self.folder.name) / "empty.ofx"
+        empty.write_text("<OFX></OFX>")
+        with self.assertRaises(ValueError):
+            self.home.import_statement(empty)
+
+    def ofx(self, *transactions, head="", name="case.ofx", encoding="utf-8"):
+        path = Path(self.folder.name) / name
+        path.write_bytes(("OFXHEADER:100\n\n<OFX><STMTRS>" + head + "<BANKTRANLIST>" + "".join(
+            "<STMTTRN>" + t + "</STMTTRN>" for t in transactions) + "</BANKTRANLIST></STMTRS></OFX>").encode(encoding))
+        return path
+
+    def descriptions(self):
+        return [r["description"] for r in self.home.db.execute("SELECT description FROM transactions ORDER BY id")]
+
+    def test_ofx_keeps_unnamed_multiline_and_windows_text(self):
+        path = self.ofx("<TRNTYPE>CHECK<DTPOSTED>20261101<TRNAMT>-20.00<FITID>1<CHECKNUM>104",
+                        "<TRNTYPE>FEE<DTPOSTED>20261102<TRNAMT>-1,50<FITID>2",
+                        "<DTPOSTED>20261103</DTPOSTED><TRNAMT>-3.00</TRNAMT><NAME>\nCoffee\n shop</NAME>",
+                        "<DTPOSTED>20261104\n<TRNAMT>-4.00\n<NAME>Café\n", encoding="cp1252")
+        self.assertEqual(self.home.import_ofx(path)["added"], 4)
+        self.assertEqual(self.descriptions(), ["Check 104", "Fee", "Coffee shop", "Café"])
+        self.assertEqual(self.home.db.execute("SELECT amount FROM transactions WHERE description='Fee'").fetchone()[0],
+                         "-1.50")
+
+    def test_ofx_bank_id_survives_a_new_payee_name_and_long_ids_stay_apart(self):
+        one = "<DTPOSTED>20261101<TRNAMT>-5.00<FITID>%s<NAME>%s"
+        self.home.import_ofx(self.ofx(one % ("A", "PENDING SHOP")))
+        again = self.home.import_ofx(self.ofx(one % ("A", "Corner Shop")))
+        self.assertEqual((again["added"], again["duplicates"]), (0, 1))
+        long = self.home.import_ofx(self.ofx(one % ("9" * 90 + "1", "Bus"), one % ("9" * 90 + "2", "Bus")))
+        self.assertEqual(long["added"], 2)
+
+    def test_ofx_recognizes_rows_saved_by_the_first_version(self):
+        old = hashlib.sha256(json.dumps(["Checking", "2026-11-01", "-5.00", "shop", "fitid", "A"]).encode()).hexdigest()
+        self.home.db.execute("INSERT INTO transactions (date, description, amount, category, account, fingerprint, "
+                             "imported_at) VALUES ('2026-11-01','Shop','-5.00','Shopping','Checking',?,'x')", (old,))
+        again = self.home.import_ofx(self.ofx("<DTPOSTED>20261101<TRNAMT>-5.00<FITID>A<NAME>Shop"))
+        self.assertEqual((again["added"], again["duplicates"]), (0, 1))
+
+    def test_switching_between_csv_and_ofx_never_doubles_or_drops_purchases(self):
+        line = "11/05/2026,Bus fare,-2.00\n"
+        ofx = self.ofx(*("<DTPOSTED>20261105<TRNAMT>-2.00<FITID>%s<NAME>BUS FARE" % i for i in "AB"))
+        table = Path(self.folder.name) / "bus.csv"
+        table.write_text("Date,Description,Amount\n" + line)
+        self.home.import_csv(table)
+        self.assertEqual(self.home.import_ofx(ofx)["added"], 1)
+        self.assertEqual(self.home.import_ofx(ofx)["added"], 0)
+        table.write_text("Date,Description,Amount\n" + line * 3)
+        self.assertEqual(self.home.import_csv(table)["added"], 1)
+        self.assertEqual(self.home.import_csv(table)["added"], 0)
+        self.assertEqual(self.home.import_ofx(ofx)["added"], 0)
+        self.home.import_ofx(ofx, "Other")
+        table.write_text("Date,Description,Amount\n" + line * 2)
+        self.assertEqual(self.home.import_csv(table, "Other")["added"], 0)
+
+    def test_ofx_refuses_files_it_cannot_total_correctly(self):
+        good = "<DTPOSTED>20261101<TRNAMT>-5.00<FITID>A<NAME>Shop"
+        two = Path(self.folder.name) / "two.ofx"
+        two.write_text(self.ofx(good).read_text() + "<CCSTMTRS><BANKTRANLIST></BANKTRANLIST></CCSTMTRS>")
+        cases = [(two, "more than one account"), (self.ofx(good, head="<CURDEF>EUR", name="eur.ofx"), "EUR"),
+                 (self.ofx(good, good + "<CURRENCY><CURRATE>1.1<CURSYM>CAD</CURRENCY>", name="cad.ofx"), "CAD"),
+                 (self.ofx(good, good + "<CORRECTFITID>Z<CORRECTACTION>REPLACE", name="fix.ofx"), "corrections")]
+        for path, words in cases:
+            with self.assertRaisesRegex(ValueError, words):
+                self.home.import_ofx(path)
+        self.assertEqual(self.descriptions(), [])
+        fine = self.ofx(good + "<ORIGCURRENCY><CURRATE>1.1<CURSYM>CAD</ORIGCURRENCY>", head="<CURDEF>USD", name="ok.ofx")
+        self.assertEqual(self.home.import_ofx(fine)["added"], 1)
 
     def test_monthly_summary_budget_rules_and_recurring(self):
         self.home.import_csv(self.csv)
