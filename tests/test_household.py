@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from decimal import Decimal as D
+import hashlib
 from pathlib import Path
 
 from finance_lab import briefing, household, planner, recorder
@@ -145,6 +146,13 @@ class HouseholdTests(unittest.TestCase):
         self.assertEqual((again["added"], again["duplicates"]), (0, 1))
         long = self.home.import_ofx(self.ofx(one % ("9" * 90 + "1", "Bus"), one % ("9" * 90 + "2", "Bus")))
         self.assertEqual(long["added"], 2)
+
+    def test_ofx_recognizes_rows_saved_by_the_first_version(self):
+        old = hashlib.sha256(json.dumps(["Checking", "2026-11-01", "-5.00", "shop", "fitid", "A"]).encode()).hexdigest()
+        self.home.db.execute("INSERT INTO transactions (date, description, amount, category, account, fingerprint, "
+                             "imported_at) VALUES ('2026-11-01','Shop','-5.00','Shopping','Checking',?,'x')", (old,))
+        again = self.home.import_ofx(self.ofx("<DTPOSTED>20261101<TRNAMT>-5.00<FITID>A<NAME>Shop"))
+        self.assertEqual((again["added"], again["duplicates"]), (0, 1))
 
     def test_switching_between_csv_and_ofx_never_doubles_or_drops_purchases(self):
         line = "11/05/2026,Bus fare,-2.00\n"

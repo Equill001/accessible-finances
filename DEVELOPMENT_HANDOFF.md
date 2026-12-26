@@ -79,7 +79,7 @@ passive Bitcoin lost 0.9%. This shows the cost model works. It says nothing abou
    savings plan. OFX and QFX statement import was added on 2026-12-14 and corrected on
    2026-12-26 after review: unnamed transactions are kept, switching between CSV and OFX does not double
    matching purchases, and files with several accounts, another currency or bank corrections are refused
-   before anything is saved (112 tests pass in the cloud; still to test on the Mac with a real bank
+   before anything is saved (113 tests pass in the cloud; still to test on the Mac with a real bank
    download). Limit: a purchase whose wording differs between the CSV and OFX files is counted twice. Update `household.RULES` each January.
 
 ## Decisions made this session

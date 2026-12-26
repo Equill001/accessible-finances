@@ -367,8 +367,9 @@ class Household:
                 # The payee name is left out: banks change it. Date and amount stay in, because
                 # some banks reuse an ID, and a real transaction must not be dropped.
                 fingerprint = self._fingerprint(account, "fitid", bank_id, day.isoformat(), str(amount))
-                if self._fingerprint(*key, seen[key]) in saved:
-                    fingerprint = None  # the same transaction, saved earlier from a CSV file
+                first_version = self._fingerprint(*key, "fitid", bank_id[:80])
+                if first_version in saved or self._fingerprint(*key, seen[key]) in saved:
+                    fingerprint = None  # already saved, by the first OFX reader or from a CSV file
             else:
                 fingerprint = None if seen[key] <= stored[key] else self._fingerprint(*key, seen[key])
             parsed.append((day.isoformat(), description, str(amount), self.categorize(description, amount),
